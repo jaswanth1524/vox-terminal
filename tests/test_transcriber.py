@@ -58,6 +58,22 @@ class OfflineModeTests(unittest.TestCase):
 
         self.assertEqual(calls, [16_000, 16_000])
 
+    def test_transcribe_after_close_does_not_reload(self) -> None:
+        calls: list[int] = []
+
+        def transcribe(audio: object, **_kwargs: object) -> dict[str, str]:
+            calls.append(audio.size)
+            return {"text": "ready"}
+
+        engine = Transcriber(model="cached/model", transcribe_impl=transcribe)
+        engine.load()
+        engine.close()
+
+        with self.assertRaises(ModelUnavailableError):
+            engine.transcribe(np.ones(800, dtype=np.float32))
+
+        self.assertEqual(calls, [16_000])
+
     @mock.patch("dictate.model_manager.resolve_cached_model", return_value=None)
     def test_missing_model_error_points_to_explicit_provisioning(
         self,

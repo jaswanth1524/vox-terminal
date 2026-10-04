@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import logging
+import queue
 import signal
 import subprocess
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from .network import install_runtime_network_policy, is_provisioning_process
@@ -182,6 +184,13 @@ def main() -> int:
     return 0
 
 
+@dataclass(frozen=True)
+class _TranscriptionJob:
+    recording: Recording
+    release_started_ns: int
+    finalized_ns: int
+
+
 class DictateService:
     def __init__(
         self,
@@ -217,13 +226,22 @@ class DictateService:
         )
         self._status_callback = status_callback
         self._status = "stopped"
+        # Serializes status transitions coming from hotkey, VAD, timer, and worker threads.
+        self._state_lock = threading.RLock()
         self._recording_lock = threading.Lock()
+        self._recording_generation = 0
+        # Held while one transcription job runs; stop() waits on it before closing the model.
         self._transcribing = threading.Lock()
+        self._jobs: queue.SimpleQueue[_TranscriptionJob | None] = queue.SimpleQueue()
+        self._queued_jobs = 0
+        self._worker: threading.Thread | None = None
         self._shutdown = threading.Event()
         self._listener: RightOptionHoldListener | None = None
         self._max_timer: threading.Timer | None = None
-        self._vad_stop_event = threading.Event()
+        self._vad_lock = threading.Lock()
+        self._vad_stop_event: threading.Event | None = None
         self._vad_thread: threading.Thread | None = None
+        self._sounds: dict[str, object] = {}
         self.last_error: str | None = None
 
     @property
@@ -304,6 +322,8 @@ class DictateService:
                     self.recorder.stop()
                 except Exception as exc:
                     logging.warning("Could not stop active recording: %s", exc)
+        # Wake the worker so it exits; queued jobs are dropped after shutdown.
+        self._jobs.put(None)
         with self._transcribing:
             close = getattr(self.transcriber, "close", None)
             if close is not None:
@@ -344,14 +364,16 @@ class DictateService:
             self._finish_recording("hotkey release")
 
     def _begin_recording(self) -> None:
-        if self._transcribing.locked():
-            logging.info("Ignoring hotkey press while transcription is in flight.")
+        if self._shutdown.is_set():
             return
         with self._recording_lock:
             if self.recorder.is_recording:
                 return
+            # Start the cue before the microphone opens so its attack is not captured.
+            self._play_sound(START_SOUND)
             try:
-                self.vad_auto_stop.reset()
+                with self._vad_lock:
+                    self.vad_auto_stop.reset()
                 self.recorder.start()
             except AudioCaptureError as exc:
                 logging.error("%s", exc)
@@ -363,17 +385,24 @@ class DictateService:
                 self.last_error = f"Could not start recording: {exc}"
                 self._set_status("error")
                 return
-            self._start_max_timer()
-            self._start_vad_monitor()
+            self._recording_generation += 1
+            generation = self._recording_generation
+            self._start_max_timer(generation)
+            self._start_vad_monitor(generation)
+            self._set_status("recording")
 
-        self._set_status("recording")
-        self._play_sound(START_SOUND)
+        if self._queued_jobs or self._transcribing.locked():
+            logging.info("Recording while an earlier transcription is in flight.")
         logging.info("Recording...")
 
-    def _finish_recording(self, reason: str) -> None:
+    def _finish_recording(self, reason: str, generation: int | None = None) -> None:
         release_started_ns = time.perf_counter_ns()
+        recording: Recording | None = None
         with self._recording_lock:
             if not self.recorder.is_recording:
+                return
+            if generation is not None and generation != self._recording_generation:
+                # A timer or VAD decision from an earlier recording arrived late.
                 return
             try:
                 recording = self.recorder.stop()
@@ -381,10 +410,13 @@ class DictateService:
                 logging.exception("Could not stop recording: %s", exc)
                 self.last_error = f"Could not stop recording: {exc}"
                 self._set_status("error")
-                return
             finally:
                 self._cancel_max_timer()
-                self._stop_vad_monitor()
+                vad_thread = self._detach_vad_monitor()
+        # Join outside the lock: the VAD thread may itself be waiting for it.
+        self._join_vad_monitor(vad_thread)
+        if recording is None:
+            return
 
         finalized_ns = time.perf_counter_ns()
 
@@ -394,21 +426,50 @@ class DictateService:
         minimum = self.config.min_recording_ms / 1000.0
         if recording.duration_seconds < minimum:
             logging.info("Ignoring %.0f ms recording.", recording.duration_seconds * 1000)
-            self._set_status("idle")
+            self._settle_status()
             return
 
-        worker = threading.Thread(
-            target=self._transcribe_and_inject,
-            args=(recording, release_started_ns, finalized_ns),
-            daemon=True,
-        )
-        worker.start()
+        self._enqueue(_TranscriptionJob(recording, release_started_ns, finalized_ns))
 
-    def _start_max_timer(self) -> None:
+    def _enqueue(self, job: _TranscriptionJob) -> None:
+        if self._shutdown.is_set():
+            logging.info("Dropping recording finished after shutdown.")
+            return
+        with self._state_lock:
+            if not self.recorder.is_recording:
+                self._set_status("transcribing")
+            self._queued_jobs += 1
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(
+                    target=self._worker_loop,
+                    name="vox-transcription",
+                    daemon=True,
+                )
+                self._worker.start()
+        self._jobs.put(job)
+
+    def _worker_loop(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            with self._state_lock:
+                self._queued_jobs -= 1
+            if self._shutdown.is_set():
+                logging.info("Dropping queued recording after shutdown.")
+                continue
+            self._transcribe_and_inject(
+                job.recording,
+                job.release_started_ns,
+                job.finalized_ns,
+            )
+
+    def _start_max_timer(self, generation: int | None = None) -> None:
         self._cancel_max_timer()
         self._max_timer = threading.Timer(
             self.config.max_recording_seconds,
             self._on_max_recording_time,
+            args=(generation,),
         )
         self._max_timer.daemon = True
         self._max_timer.start()
@@ -418,48 +479,68 @@ class DictateService:
             self._max_timer.cancel()
             self._max_timer = None
 
-    def _on_max_recording_time(self) -> None:
+    def _on_max_recording_time(self, generation: int | None = None) -> None:
         logging.info("Recording reached %ss cap.", self.config.max_recording_seconds)
-        self._finish_recording("maximum duration")
+        self._finish_recording("maximum duration", generation)
 
-    def _start_vad_monitor(self) -> None:
+    def _start_vad_monitor(self, generation: int | None = None) -> None:
         self._stop_vad_monitor()
         if self.config.mode != "toggle" or not self.config.vad_auto_stop:
             return
-        self._vad_stop_event.clear()
-        self._vad_thread = threading.Thread(target=self._vad_monitor_loop, daemon=True)
+        # A fresh event per recording: a late thread can never be revived.
+        stop_event = threading.Event()
+        self._vad_stop_event = stop_event
+        self._vad_thread = threading.Thread(
+            target=self._vad_monitor_loop,
+            args=(stop_event, generation),
+            daemon=True,
+        )
         self._vad_thread.start()
 
-    def _stop_vad_monitor(self) -> None:
-        self._vad_stop_event.set()
-        if (
-            self._vad_thread is not None
-            and self._vad_thread.is_alive()
-            and threading.current_thread() is not self._vad_thread
-        ):
-            self._vad_thread.join(timeout=1.0)
+    def _detach_vad_monitor(self) -> threading.Thread | None:
+        if self._vad_stop_event is not None:
+            self._vad_stop_event.set()
+        thread = self._vad_thread
+        self._vad_stop_event = None
         self._vad_thread = None
+        return thread
 
-    def _vad_monitor_loop(self) -> None:
+    def _join_vad_monitor(self, thread: threading.Thread | None) -> None:
+        if (
+            thread is not None
+            and thread.is_alive()
+            and threading.current_thread() is not thread
+        ):
+            thread.join(timeout=1.0)
+
+    def _stop_vad_monitor(self) -> None:
+        self._join_vad_monitor(self._detach_vad_monitor())
+
+    def _vad_monitor_loop(
+        self,
+        stop_event: threading.Event,
+        generation: int | None = None,
+    ) -> None:
         logging.info("VAD auto-stop monitor started.")
-        while not self._vad_stop_event.wait(self.config.vad_poll_seconds):
-            if not self.recorder.is_recording:
-                return
-            try:
-                new_audio = self.recorder.read_new_audio()
-                decision = self.vad_auto_stop.process(
-                    new_audio,
-                    sample_rate=self.recorder.sample_rate,
-                )
-            except Exception as exc:
-                logging.warning("VAD auto-stop failed; continuing recording: %s", exc)
-                return
+        while not stop_event.wait(self.config.vad_poll_seconds):
+            with self._vad_lock:
+                if stop_event.is_set() or not self.recorder.is_recording:
+                    return
+                try:
+                    new_audio = self.recorder.read_new_audio()
+                    decision = self.vad_auto_stop.process(
+                        new_audio,
+                        sample_rate=self.recorder.sample_rate,
+                    )
+                except Exception as exc:
+                    logging.warning("VAD auto-stop failed; continuing recording: %s", exc)
+                    return
             if decision.should_stop:
                 logging.info(
                     "VAD auto-stop after %.2fs trailing silence.",
                     decision.trailing_silence_seconds,
                 )
-                self._finish_recording("VAD auto-stop")
+                self._finish_recording("VAD auto-stop", generation)
                 return
 
     def _transcribe_and_inject(
@@ -470,68 +551,109 @@ class DictateService:
     ) -> None:
         release_started_ns = release_started_ns or time.perf_counter_ns()
         finalized_ns = finalized_ns or release_started_ns
-        if not self._transcribing.acquire(blocking=False):
-            logging.info("Ignoring recording while transcription is in flight.")
-            self._set_status("idle")
-            return
-        self._set_status("transcribing")
-        try:
-            logging.info("Transcribing %.2fs of audio...", recording.duration_seconds)
-            inference_started_ns = time.perf_counter_ns()
-            transcript = self.transcriber.transcribe(recording.audio)
-            inference_finished_ns = time.perf_counter_ns()
-            cleaned = self.postprocessor.process(
-                transcript,
-                rms=recording.rms,
-                silence_rms_threshold=self.config.silence_rms_threshold,
-            )
-            if not cleaned:
-                logging.info("No speech detected; nothing pasted.")
+        with self._transcribing:
+            if self._shutdown.is_set():
+                # The engine may already be closed; never reload it from a stale job.
+                logging.info("Dropping recording after shutdown.")
                 return
-            postprocess_finished_ns = time.perf_counter_ns()
-            self.injector.inject(cleaned)
-            paste_finished_ns = time.perf_counter_ns()
-            self.history.add(cleaned)
-            sample = LatencySample(
-                engine=getattr(self.transcriber, "name", self.config.engine),
-                audio_ms=recording.duration_seconds * 1_000,
-                finalize_ms=(finalized_ns - release_started_ns) / 1_000_000,
-                inference_ms=(inference_finished_ns - inference_started_ns) / 1_000_000,
-                postprocess_ms=(postprocess_finished_ns - inference_finished_ns) / 1_000_000,
-                paste_ms=(paste_finished_ns - postprocess_finished_ns) / 1_000_000,
-                total_ms=(paste_finished_ns - release_started_ns) / 1_000_000,
-            )
-            self.latency_history.add(sample)
-            logging.info(
-                "Latency engine=%s audio_ms=%.0f finalize_ms=%.1f inference_ms=%.1f "
-                "postprocess_ms=%.1f paste_ms=%.1f total_ms=%.1f",
-                sample.engine,
-                sample.audio_ms,
-                sample.finalize_ms,
-                sample.inference_ms,
-                sample.postprocess_ms,
-                sample.paste_ms,
-                sample.total_ms,
-            )
-            logging.info("Pasted transcript (%d chars).", len(cleaned))
-        except InjectionError as exc:
-            logging.error("%s", exc)
-            self.last_error = str(exc)
-            self._set_status("error")
+            with self._state_lock:
+                if self._status != "transcribing" and not self.recorder.is_recording:
+                    self._set_status("transcribing")
+            try:
+                self._run_job(recording, release_started_ns, finalized_ns)
+            except InjectionError as exc:
+                logging.error("%s", exc)
+                self.last_error = str(exc)
+                self._set_status("error")
+            except Exception as exc:
+                logging.exception("Transcription failed: %s", exc)
+                self.last_error = f"Transcription failed: {exc}"
+                self._set_status("error")
+            finally:
+                self._settle_status()
+
+    def _run_job(
+        self,
+        recording: Recording,
+        release_started_ns: int,
+        finalized_ns: int,
+    ) -> None:
+        logging.info("Transcribing %.2fs of audio...", recording.duration_seconds)
+        inference_started_ns = time.perf_counter_ns()
+        transcript = self.transcriber.transcribe(recording.audio)
+        inference_finished_ns = time.perf_counter_ns()
+        cleaned = self.postprocessor.process(
+            transcript,
+            rms=recording.rms,
+            silence_rms_threshold=self.config.silence_rms_threshold,
+        )
+        if not cleaned:
+            logging.info("No speech detected; nothing pasted.")
             return
-        except Exception as exc:
-            logging.exception("Transcription failed: %s", exc)
-            self.last_error = f"Transcription failed: {exc}"
-            self._set_status("error")
-            return
-        finally:
-            self._transcribing.release()
-            if self._status != "error":
-                self._set_status("idle")
+        postprocess_finished_ns = time.perf_counter_ns()
+        # Record first so a failed paste never loses the transcript.
+        self.history.add(cleaned)
+        self.injector.inject(cleaned)
+        paste_finished_ns = time.perf_counter_ns()
+        sample = LatencySample(
+            engine=getattr(self.transcriber, "name", self.config.engine),
+            audio_ms=recording.duration_seconds * 1_000,
+            finalize_ms=(finalized_ns - release_started_ns) / 1_000_000,
+            inference_ms=(inference_finished_ns - inference_started_ns) / 1_000_000,
+            postprocess_ms=(postprocess_finished_ns - inference_finished_ns) / 1_000_000,
+            paste_ms=(paste_finished_ns - postprocess_finished_ns) / 1_000_000,
+            total_ms=(paste_finished_ns - release_started_ns) / 1_000_000,
+        )
+        self.latency_history.add(sample)
+        logging.info(
+            "Latency engine=%s audio_ms=%.0f finalize_ms=%.1f inference_ms=%.1f "
+            "postprocess_ms=%.1f paste_ms=%.1f total_ms=%.1f",
+            sample.engine,
+            sample.audio_ms,
+            sample.finalize_ms,
+            sample.inference_ms,
+            sample.postprocess_ms,
+            sample.paste_ms,
+            sample.total_ms,
+        )
+        logging.info("Pasted transcript (%d chars).", len(cleaned))
+
+    def _settle_status(self) -> None:
+        """Return to idle once no recording or queued transcription remains."""
+
+        with self._state_lock:
+            if self._status in {"error", "stopped"}:
+                return
+            if self.recorder.is_recording:
+                return
+            if self._queued_jobs > 0:
+                self._set_status("transcribing")
+                return
+            self._set_status("idle")
+
+    def _load_sound(self, sound_path: str) -> object:
+        sound = self._sounds.get(sound_path)
+        if sound is None:
+            from AppKit import NSSound
+
+            sound = NSSound.alloc().initWithContentsOfFile_byReference_(sound_path, True)
+            if sound is None:
+                raise OSError(f"Could not load {sound_path}")
+            self._sounds[sound_path] = sound
+        return sound
 
     def _play_sound(self, sound_path: str) -> None:
         if not self.config.sounds:
             return
+        try:
+            sound = self._load_sound(sound_path)
+            # In-process playback starts immediately, unlike spawning afplay.
+            if sound.isPlaying():
+                sound.stop()
+            if sound.play():
+                return
+        except Exception:
+            logging.debug("NSSound playback failed; falling back to afplay.", exc_info=True)
         try:
             subprocess.Popen(
                 ["afplay", sound_path],
@@ -549,10 +671,13 @@ class DictateService:
         )
 
     def _set_status(self, status: str) -> None:
-        self._status = status
-        if self._status_callback is not None:
+        with self._state_lock:
+            self._status = status
+            callback = self._status_callback
+            if callback is None:
+                return
             try:
-                self._status_callback(status)
+                callback(status)
             except Exception:
                 # Status rendering must never terminate a hotkey, VAD, or
                 # transcription worker.

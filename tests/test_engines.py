@@ -8,7 +8,7 @@ import numpy as np
 
 from dictate.config import AppConfig
 from dictate.engines import ParakeetEngine, build_engine
-from dictate.transcriber import Transcriber
+from dictate.transcriber import ModelUnavailableError, Transcriber
 
 
 class EngineTests(unittest.TestCase):
@@ -77,6 +77,22 @@ class EngineTests(unittest.TestCase):
         engine.load()
 
         self.assertEqual(loads, ["local/parakeet", "local/parakeet"])
+
+    def test_parakeet_refuses_to_reload_from_transcribe_after_close(self) -> None:
+        backend = SimpleNamespace(preprocessor_config=SimpleNamespace(sample_rate=16_000))
+        loads: list[str] = []
+        engine = ParakeetEngine(
+            model="local/parakeet",
+            loader=lambda model: loads.append(model) or backend,
+            transcribe_impl=lambda _loaded, _audio, _beam_size: "text",
+        )
+        engine.load()
+        engine.close()
+
+        with self.assertRaises(ModelUnavailableError):
+            engine.transcribe(np.ones(800, dtype=np.float32))
+
+        self.assertEqual(loads, ["local/parakeet"])
 
 
 if __name__ == "__main__":

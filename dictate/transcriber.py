@@ -57,11 +57,13 @@ class Transcriber:
     transcribe_impl: TranscribeImpl = _default_transcribe_impl
     name: str = field(default="whisper", init=False)
     _loaded: bool = field(default=False, init=False)
+    _closed: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         configure_offline_mode(offline=self.offline)
 
     def load(self) -> None:
+        self._closed = False
         if self._loaded:
             return
         silent_warmup = np.zeros(16_000, dtype=np.float32)
@@ -81,12 +83,15 @@ class Transcriber:
         self._loaded = True
 
     def transcribe(self, audio: str | np.ndarray) -> str:
+        if self._closed:
+            raise ModelUnavailableError("Whisper engine was closed; call load() first.")
         self.load()
         result = self._call_backend(audio)
         text = result.get("text", "")
         return str(text)
 
     def close(self) -> None:
+        self._closed = True
         self._loaded = False
         if self.transcribe_impl is not _default_transcribe_impl:
             return

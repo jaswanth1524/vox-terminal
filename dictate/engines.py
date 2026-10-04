@@ -9,7 +9,7 @@ import numpy as np
 
 from .config import DEFAULT_PARAKEET_BEAM_SIZE, AppConfig
 from .mel import install_parakeet_librosa_shim
-from .transcriber import Transcriber, configure_offline_mode
+from .transcriber import ModelUnavailableError, Transcriber, configure_offline_mode
 
 
 class TranscriptionEngine(Protocol):
@@ -81,11 +81,13 @@ class ParakeetEngine:
     quantize_impl: QuantizeImpl = _quantize_parakeet
     name: str = field(default="parakeet", init=False)
     _backend: Any | None = field(default=None, init=False)
+    _closed: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         configure_offline_mode(offline=self.offline)
 
     def load(self) -> None:
+        self._closed = False
         if self._backend is not None:
             return
         self._backend = self.loader(self.model)
@@ -96,10 +98,13 @@ class ParakeetEngine:
             self._transcribe_array(np.zeros(16_000 * seconds, dtype=np.float32))
 
     def transcribe(self, audio: np.ndarray) -> str:
+        if self._closed:
+            raise ModelUnavailableError("Parakeet engine was closed; call load() first.")
         self.load()
         return self._transcribe_array(audio)
 
     def close(self) -> None:
+        self._closed = True
         self._backend = None
         gc.collect()
         try:
