@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
@@ -117,6 +118,35 @@ class CliTests(unittest.TestCase):
             main()
 
         self.assertNotIn("--app-path", audit_main.call_args.args[0])
+
+    def test_entry_point_defers_audio_keyboard_and_ml_imports(self) -> None:
+        probe = (
+            "import sys, dictate.__main__; "
+            "print(sorted(m for m in ('sounddevice', 'Quartz', 'pynput', 'mlx.core') "
+            "if m in sys.modules))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        self.assertEqual(result.stdout.strip(), "[]")
+
+    def test_module_entry_point_runs_main(self) -> None:
+        # `python -m dictate` is the documented debug command and the source-mode
+        # model-download child; it must actually dispatch to main(). --help keeps
+        # MLX out of the default suite while still proving argparse ran.
+        result = subprocess.run(
+            [sys.executable, "-m", "dictate", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        self.assertIn("--no-menubar", result.stdout)
 
 
 if __name__ == "__main__":

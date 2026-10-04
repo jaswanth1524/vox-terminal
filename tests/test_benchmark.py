@@ -1,11 +1,23 @@
 from __future__ import annotations
 
+import importlib.util
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from dictate.benchmark import _load_parakeet, benchmark_parakeet, benchmark_whisper
+from dictate.engines import _load_parakeet
+
+_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "benchmark_parakeet.py"
+_spec = importlib.util.spec_from_file_location("benchmark_parakeet_script", _SCRIPT)
+assert _spec is not None and _spec.loader is not None
+_benchmark = importlib.util.module_from_spec(_spec)
+# Dataclasses resolve their defining module through sys.modules.
+sys.modules[_spec.name] = _benchmark
+_spec.loader.exec_module(_benchmark)
+benchmark_parakeet = _benchmark.benchmark_parakeet
+benchmark_whisper = _benchmark.benchmark_whisper
 
 
 class FakeClock:
@@ -82,7 +94,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(result.to_dict()["load_seconds"], 0.1235)
         self.assertEqual(result.to_dict()["transcribe_seconds"], 0.8642)
 
-    @mock.patch("dictate.benchmark.install_parakeet_librosa_shim")
+    @mock.patch("dictate.engines.install_parakeet_librosa_shim")
     def test_default_loader_installs_lightweight_mel_shim_first(
         self,
         install_shim: mock.Mock,

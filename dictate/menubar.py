@@ -44,7 +44,7 @@ STATUS_LABELS = {
 
 class DictateMenuBar(rumps.App):
     def __init__(self, service: object) -> None:
-        super().__init__("🎙️", quit_button=None)
+        super().__init__("🎙️", quit_button=None)  # pyright: ignore[reportArgumentType]
         self.service = service
         self._status = "loading"
         self._status_lock = threading.Lock()

@@ -9,7 +9,7 @@ from dictate.config import (
     MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH,
     AppConfig,
     PhraseRule,
-    as_toml_example,
+    as_toml,
     load_config,
     recover_config,
     save_config,
@@ -321,7 +321,7 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(message)
 
     def test_example_includes_phase_2_controls(self) -> None:
-        example = as_toml_example(AppConfig())
+        example = as_toml(AppConfig())
         self.assertIn('mode = "hold"', example)
         self.assertIn('engine = "parakeet"', example)
         self.assertIn('paste_mode = "clipboard"', example)

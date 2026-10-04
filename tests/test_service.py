@@ -5,14 +5,16 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
-from dictate.__main__ import DictateService
 from dictate.config import AppConfig, PhraseRule
 from dictate.history import TranscriptHistory
 from dictate.injector import InjectionError
-from dictate.recorder import Recording
+from dictate.recorder import AudioCaptureError, Recording
+from dictate.service import DictateService
+from dictate.transcriber import ModelUnavailableError
 
 
 class FakeRecorder:
@@ -520,14 +522,134 @@ class ServiceTests(unittest.TestCase):
             vad_auto_stop=fake_vad,  # type: ignore[arg-type]
         )
 
+        stopped = threading.Event()
+        original_stop = recorder.stop
+
+        def stop() -> Recording:
+            recording = original_stop()
+            stopped.set()
+            return recording
+
+        recorder.stop = stop  # type: ignore[method-assign]
+
         service._on_hotkey_press()
-        deadline = time.monotonic() + 1
-        while recorder.stops == 0 and time.monotonic() < deadline:
-            time.sleep(0.01)
+        self.assertTrue(stopped.wait(2))
         service._stop_vad_monitor()
 
         self.assertEqual(recorder.stops, 1)
         self.assertGreaterEqual(fake_vad.calls, 1)
+
+    def test_start_reports_missing_model(self) -> None:
+        class MissingModel(FakeTranscriber):
+            def load(self) -> None:
+                raise ModelUnavailableError("model not cached")
+
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=MissingModel(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+
+        with self.assertLogs(level="ERROR"):
+            self.assertFalse(service.start())
+
+        self.assertEqual(service.status, "error")
+        self.assertEqual(service.last_error, "model not cached")
+
+    def test_start_reports_unexpected_model_failure(self) -> None:
+        class BrokenModel(FakeTranscriber):
+            def load(self) -> None:
+                raise RuntimeError("metal unavailable")
+
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=BrokenModel(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+
+        with self.assertLogs(level="ERROR"):
+            self.assertFalse(service.start())
+
+        self.assertIn("metal unavailable", service.last_error or "")
+
+    def test_start_reports_hotkey_listener_failure(self) -> None:
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+        listener = mock.Mock()
+        listener.return_value.start.side_effect = RuntimeError("input monitoring denied")
+
+        with (
+            mock.patch("dictate.service.RightOptionHoldListener", listener),
+            self.assertLogs(level="ERROR"),
+        ):
+            self.assertFalse(service.start())
+
+        self.assertEqual(service.status, "error")
+        self.assertIn("global hotkey", service.last_error or "")
+
+    def test_microphone_open_failure_sets_error(self) -> None:
+        class DeniedRecorder(FakeRecorder):
+            def start(self) -> None:
+                raise AudioCaptureError("Could not open the microphone input.")
+
+        service = DictateService(
+            AppConfig(sounds=False),
+            recorder=DeniedRecorder(),  # type: ignore[arg-type]
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+
+        with self.assertLogs(level="ERROR"):
+            service._on_hotkey_press()
+
+        self.assertEqual(service.status, "error")
+        self.assertIn("microphone", service.last_error or "")
+        self.assertIsNone(service._max_timer)
+
+    def test_microphone_close_failure_sets_error_without_transcribing(self) -> None:
+        class FailingStop(LoudRecorder):
+            def stop(self) -> Recording:
+                self.is_recording = False
+                raise RuntimeError("device vanished")
+
+        transcriber = FakeTranscriber()
+        service = DictateService(
+            AppConfig(mode="hold", sounds=False),
+            recorder=FailingStop(duration=1.0),  # type: ignore[arg-type]
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+        service._on_hotkey_press()
+
+        with self.assertLogs(level="ERROR"):
+            service._on_hotkey_release()
+
+        self.assertEqual(service.status, "error")
+        self.assertIn("device vanished", service.last_error or "")
+        self.assertIsNone(service._worker)
+        self.assertEqual(transcriber.calls, 0)
+
+    def test_transcription_failure_sets_error(self) -> None:
+        class Failing(FakeTranscriber):
+            def transcribe(self, audio: np.ndarray) -> str:
+                raise RuntimeError("decoder crashed")
+
+        injector = FakeInjector()
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=Failing(),  # type: ignore[arg-type]
+            injector=injector,
+        )
+
+        with self.assertLogs(level="ERROR"):
+            service._transcribe_and_inject(_recording())
+
+        self.assertEqual(service.status, "error")
+        self.assertIn("decoder crashed", service.last_error or "")
+        self.assertEqual(injector.injected, [])
 
     def test_status_callback_failure_does_not_escape_worker_boundary(self) -> None:
         service = DictateService(

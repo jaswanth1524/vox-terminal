@@ -6,7 +6,10 @@ from unittest.mock import Mock, patch
 
 from dictate.config import AppConfig, PhraseRule
 from dictate.settings import (
+    ENGINE_TITLES,
+    SettingsForm,
     _SettingsActions,
+    config_from_form,
     ensure_edit_menu,
     format_phrase_rules,
     parse_phrase_rules,
@@ -179,14 +182,73 @@ class SettingsActionsTests(unittest.TestCase):
         app.stopModalWithCode_.assert_not_called()
 
 
+def _form(**overrides: object) -> SettingsForm:
+    values: dict[str, object] = {
+        "engine_title": ENGINE_TITLES["parakeet"],
+        "mode_title": "Hold",
+        "language": "en",
+        "paste_mode_title": "Clipboard",
+        "sounds": True,
+        "restore_clipboard": True,
+        "voice_commands_enabled": True,
+        "vocabulary": "",
+        "replacements": "",
+        "voice_macros": "",
+    }
+    values.update(overrides)
+    return SettingsForm(**values)  # type: ignore[arg-type]
+
+
+class ConfigFromFormTests(unittest.TestCase):
+    def test_maps_every_control_onto_config(self) -> None:
+        updated = config_from_form(
+            AppConfig(history_size=7),
+            _form(
+                engine_title=ENGINE_TITLES["whisper"],
+                mode_title="Toggle",
+                language=" fr ",
+                paste_mode_title="Keystroke",
+                sounds=False,
+                restore_clipboard=False,
+                voice_commands_enabled=False,
+                vocabulary=" kubectl \n\n FastAPI ",
+                replacements="cube control => kubectl",
+                voice_macros="sign off => Thanks,\\nJ",
+            ),
+        )
+
+        self.assertEqual(updated.engine, "whisper")
+        self.assertEqual(updated.mode, "toggle")
+        self.assertEqual(updated.language, "fr")
+        self.assertEqual(updated.paste_mode, "keystroke")
+        self.assertFalse(updated.sounds)
+        self.assertFalse(updated.restore_clipboard)
+        self.assertFalse(updated.voice_commands_enabled)
+        self.assertEqual(updated.custom_vocabulary, ("kubectl", "FastAPI"))
+        self.assertEqual(updated.replacement_rules[0].output, "kubectl")
+        self.assertEqual(updated.voice_macros[0].output, "Thanks,\nJ")
+        self.assertEqual(updated.history_size, 7)
+
+    def test_blank_language_falls_back_to_english(self) -> None:
+        self.assertEqual(config_from_form(AppConfig(), _form(language="  ")).language, "en")
+
+    def test_unknown_engine_title_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Unknown speech engine"):
+            config_from_form(AppConfig(), _form(engine_title="Mystery"))
+
+    def test_invalid_rule_line_is_reported(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Replacements, line 1"):
+            config_from_form(AppConfig(), _form(replacements="missing delimiter"))
+
+
 class FakeMenuApp:
     def __init__(self) -> None:
         self.menu = None
 
-    def mainMenu(self) -> object:  # noqa: N802 - mirrors AppKit
+    def mainMenu(self) -> object:  # mirrors AppKit naming
         return self.menu
 
-    def setMainMenu_(self, menu: object) -> None:  # noqa: N802 - mirrors AppKit
+    def setMainMenu_(self, menu: object) -> None:  # mirrors AppKit naming
         self.menu = menu
 
 

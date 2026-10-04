@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import gc
 import os
 import sys
@@ -37,7 +36,8 @@ def configure_offline_mode(*, offline: bool = True) -> None:
     # in-memory flag synchronized with the environment.
     hub_constants = sys.modules.get("huggingface_hub.constants")
     if hub_constants is not None:
-        hub_constants.HF_HUB_OFFLINE = offline
+        # Module constant read at call time by huggingface_hub; patched in place.
+        setattr(hub_constants, "HF_HUB_OFFLINE", offline)  # noqa: B010
 
 
 def _default_transcribe_impl(audio: str | np.ndarray, **kwargs: Any) -> Mapping[str, Any]:
@@ -116,30 +116,3 @@ class Transcriber:
             initial_prompt=self.initial_prompt,
             temperature=self.temperature,
         )
-
-
-def download_model(model: str = DEFAULT_MODEL, language: str = "en") -> None:
-    from .model_manager import ModelManager
-
-    ModelManager("whisper", model, language).download()
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Vox Terminal transcriber utilities")
-    parser.add_argument("--download-model", action="store_true")
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--language", default="en")
-    args = parser.parse_args()
-
-    if args.download_model:
-        print(f"Downloading and warming model: {args.model}")
-        download_model(model=args.model, language=args.language)
-        print("Model is available in the local cache.")
-        return 0
-
-    parser.error("No action requested")
-    return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

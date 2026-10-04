@@ -7,6 +7,7 @@ import tempfile
 import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from types import TracebackType
 from typing import TextIO
 
 from .paths import DEFAULT_PATHS
@@ -89,7 +90,7 @@ def _configure_crash_reporting(crash_file: Path) -> None:
 def _log_uncaught_exception(
     exception_type: type[BaseException],
     exception: BaseException,
-    traceback: object,
+    traceback: TracebackType | None,
 ) -> None:
     logging.critical(
         "Unhandled main-thread exception",
@@ -98,8 +99,9 @@ def _log_uncaught_exception(
 
 
 def _log_uncaught_thread_exception(args: threading.ExceptHookArgs) -> None:
+    exception = args.exc_value or args.exc_type()
     logging.critical(
         "Unhandled exception in thread %s",
         args.thread.name if args.thread is not None else "unknown",
-        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        exc_info=(args.exc_type, exception, args.exc_traceback),
     )

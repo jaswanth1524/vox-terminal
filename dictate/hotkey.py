@@ -54,10 +54,6 @@ class RightOptionHoldListener:
             self._listener = None
         self._pressed = False
 
-    def join(self) -> None:
-        if self._listener is not None:
-            self._listener.join()
-
     def _handle_press(self, key: keyboard.Key | keyboard.KeyCode | None) -> None:
         self._saw_event.set()
         if key != keyboard.Key.alt_r or self._pressed:

@@ -123,9 +123,14 @@ Menu-bar states:
 - ⏳ Loading or transcribing
 - ⚠️ Setup or permission problem
 
-The menu also provides Settings, Diagnostics, Logs, transcript History,
-Performance Report, Start at Login, and Quit. History is kept only for the
-current process and is cleared when the app quits.
+The menu also provides Settings, Diagnostics, Logs, transcript History, Clear
+History, Performance Report, Reset Performance Data, Start at Login, and Quit.
+History is kept only in memory and is cleared when the app quits or restarts
+after a Settings change. A transcript is added to History before it is pasted,
+so text that could not be pasted is still recoverable there.
+
+Pressing Right Option while an earlier dictation is still transcribing starts a
+new recording; transcripts are pasted in the order they were spoken.
 
 ## Troubleshooting
 
@@ -136,6 +141,8 @@ current process and is cleared when the app quits.
 | Recording starts but audio fails | Microphone permission is missing | Enable Microphone and relaunch |
 | Transcription finishes but text is not pasted | Accessibility is missing | Enable Accessibility for the installed app |
 | ⚠️ remains after launch | Model or configuration needs attention | Choose **Run Diagnostics** and **Open Logs** from the menu |
+| "Settings Were Reset" alert at launch | `config.toml` could not be read | Defaults are in use; the old file was saved as `config.toml.bad-<timestamp>` next to it |
+| Recording stops on its own with a microphone warning | The input device stopped delivering audio | Reconnect the device or pick another input in macOS Sound settings |
 | Hotkey fails in a password field | macOS Secure Input is active | Focus a normal text field and retry |
 
 Local ad-hoc builds receive a new macOS code identity when rebuilt. Old privacy
@@ -152,8 +159,8 @@ tccutil reset ListenEvent com.jaswanth.voxterminal
 tccutil reset Microphone com.jaswanth.voxterminal
 ```
 
-Logs are stored under `~/Library/Logs/Vox Terminal/`. The app's **Open Logs**
-menu item opens the correct folder.
+Logs are stored under `~/Library/Logs/Vox Terminal/`, with uncaught crashes in
+`crash.log` beside them. The app's **Open Logs** menu item opens the folder.
 
 ## Settings and Configuration
 
@@ -170,7 +177,6 @@ language = "en"
 sounds = true
 paste_mode = "clipboard"
 restore_clipboard = true
-custom_vocabulary = ["Codex", "kubectl", "FastAPI"]
 voice_commands_enabled = true
 replacement_rules = [{ spoken = "cube control", output = "kubectl" }]
 voice_macros = [{ spoken = "insert my email", output = "me@example.com" }]
@@ -180,6 +186,15 @@ vad_silence_seconds = 1.0
 
 Parakeet is the fast English default. Select Whisper for multilingual or
 accuracy-first dictation. Only the selected engine is loaded into memory.
+Switching to an engine whose model is not downloaded asks before downloading;
+your current settings keep working until the download finishes.
+
+`custom_vocabulary = ["Codex", "kubectl"]` biases Whisper toward those terms.
+Parakeet ignores it; use `replacement_rules` to correct Parakeet output.
+
+The file carries a `config_version`. Keys written by a newer Vox Terminal are
+ignored with a log warning, and Settings keeps a `config.toml.bak` copy before
+rewriting such a file.
 
 `mode = "hold"` records while Right Option is held. With `mode = "toggle"`,
 press once to start and again to stop; streaming voice activity detection can
@@ -207,8 +222,13 @@ phrases must contain at least one letter or number.
 
 - Audio stays in memory and is never written to disk.
 - Transcript history is process-local and is never uploaded.
+- Clipboard pasting briefly places the transcript on the pasteboard, marked
+  transient and concealed so clipboard managers skip it, then restores every
+  item you had copied (including images and files).
 - Performance history contains numeric timings, not audio or transcript text.
-- Normal runtime installs a process-wide outbound socket guard.
+- Normal runtime installs a Python audit-hook guard that rejects outbound
+  sockets opened from Python code. It does not cover native libraries or
+  child processes.
 - There is no telemetry, analytics, update check, remote transcription API, or
   crash-reporting service.
 - A separate, single-use provisioning process is allowed online only after you
@@ -221,13 +241,17 @@ Common commands:
 ```sh
 make setup       # validate the Mac and synchronize uv.lock
 make lint        # run Ruff
+make typecheck   # run Pyright
 make test        # run deterministic unit tests
+make coverage    # run tests with the branch-coverage floor
+make check       # lint, typecheck, coverage, and lockfile check (offline)
+make audit       # scan locked dependencies for known vulnerabilities (online)
 make crash-check # repeat fault-injected crash-boundary tests
 make benchmark   # compare cached Whisper and Parakeet models offline
 make performance # audit latency, memory growth, and bundle size
-make app         # build and ad-hoc sign dist/Vox Terminal.app
+make app         # build and sign dist/Vox Terminal.app (ad-hoc by default)
 make verify      # run all source and frozen-bundle gates
-make install     # copy the app to ~/Applications
+make install     # copy the signed app to ~/Applications without re-signing
 make release     # create ZIP, checksum, dependency report, and SPDX SBOM
 ```
 
@@ -261,7 +285,9 @@ on a hosted macOS arm64 runner from the frozen `uv.lock`.
 workflow and produces a versioned ZIP, SHA-256 checksum, dependency report, SPDX
 2.3 SBOM, and GitHub provenance attestation.
 
-Without Apple credentials, the workflow produces an ad-hoc-signed beta. Developer
-ID signing and notarization require all Apple secrets documented in
-`.github/workflows/release.yml`; partial configuration fails the release instead
-of publishing an ambiguously signed build.
+Without Apple credentials, a tag push fails unless the `ALLOW_ADHOC_RELEASE`
+repository variable is `true`, because Gatekeeper blocks ad-hoc builds for
+users. Developer ID signing and notarization require all Apple secrets
+documented in `.github/workflows/release.yml`; partial configuration fails the
+release instead of publishing an ambiguously signed build. Signing applies
+`scripts/entitlements.plist` (microphone access under the hardened runtime).

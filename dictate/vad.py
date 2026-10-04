@@ -187,7 +187,3 @@ class StreamingEnergyVad:
 
     def _current_threshold(self) -> float:
         return max(self.speech_rms_threshold, self._noise_floor * self.noise_multiplier)
-
-
-# Preserve the original import while callers migrate to the implementation-neutral name.
-SileroVadAutoStop = StreamingEnergyVad

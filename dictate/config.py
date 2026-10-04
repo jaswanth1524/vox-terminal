@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import shutil
-import tempfile
 import time
 import tomllib
 import unicodedata
@@ -13,6 +11,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from .fileio import atomic_write_text
 from .paths import DEFAULT_PATHS
 
 CONFIG_PATH = DEFAULT_PATHS.config
@@ -222,7 +221,7 @@ def recover_config(path: Path = CONFIG_PATH) -> tuple[AppConfig, str | None]:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         backup_path = path.with_name(f"{path.name}.bad-{stamp}")
         try:
-            os.replace(path, backup_path)
+            path.replace(backup_path)
         except OSError as move_error:
             logging.error("Could not set aside invalid config %s: %s", path, move_error)
             return AppConfig(), (
@@ -309,30 +308,16 @@ def validate_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         raise ValueError(f"{path}: vad_poll_seconds must be positive")
 
 
+# Fields rendered as TOML arrays after the scalar settings.
+_LIST_FIELDS = ("custom_vocabulary", "replacement_rules", "voice_macros")
+
+
 def as_toml(config: AppConfig | None = None) -> str:
     config = config or AppConfig()
     values: dict[str, Any] = {
-        "engine": config.engine,
-        "hotkey": config.hotkey,
-        "mode": config.mode,
-        "model": config.model,
-        "parakeet_model": config.parakeet_model,
-        "parakeet_beam_size": config.parakeet_beam_size,
-        "parakeet_quantization_bits": config.parakeet_quantization_bits,
-        "language": config.language,
-        "sounds": config.sounds,
-        "paste_mode": config.paste_mode,
-        "restore_clipboard": config.restore_clipboard,
-        "min_recording_ms": config.min_recording_ms,
-        "max_recording_seconds": config.max_recording_seconds,
-        "silence_rms_threshold": config.silence_rms_threshold,
-        "initial_prompt": config.initial_prompt,
-        "voice_commands_enabled": config.voice_commands_enabled,
-        "history_size": config.history_size,
-        "vad_auto_stop": config.vad_auto_stop,
-        "vad_silence_seconds": config.vad_silence_seconds,
-        "vad_min_speech_seconds": config.vad_min_speech_seconds,
-        "vad_poll_seconds": config.vad_poll_seconds,
+        config_field.name: getattr(config, config_field.name)
+        for config_field in fields(AppConfig)
+        if config_field.name not in _LIST_FIELDS
     }
     lines = [f"config_version = {CONFIG_VERSION}"]
     for key, value in values.items():
@@ -365,30 +350,13 @@ def as_toml(config: AppConfig | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def as_toml_example(config: AppConfig | None = None) -> str:
-    return as_toml(config)
-
-
 def save_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
     """Validate and atomically persist configuration without partial writes."""
 
     validate_config(config, path)
     path.parent.mkdir(parents=True, exist_ok=True)
     _backup_if_unknown_keys(path)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        dir=path.parent,
-    )
-    temporary_path = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as config_file:
-            config_file.write(as_toml(config))
-            config_file.flush()
-            os.fsync(config_file.fileno())
-        os.replace(temporary_path, path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+    atomic_write_text(path, as_toml(config))
 
 
 def _unknown_keys(raw: dict[str, Any]) -> list[str]:

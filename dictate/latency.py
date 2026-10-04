@@ -3,13 +3,13 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
-import tempfile
 import threading
 from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+
+from .fileio import atomic_write_text
 
 
 @dataclass(frozen=True)
@@ -100,26 +100,12 @@ class LatencyHistory:
     def _persist(self) -> None:
         if self._storage_path is None:
             return
+        payload = {
+            "version": 1,
+            "samples": [asdict(sample) for sample in self._samples],
+        }
         try:
-            self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary_name = tempfile.mkstemp(
-                prefix=f".{self._storage_path.name}.",
-                suffix=".tmp",
-                dir=self._storage_path.parent,
-            )
-            temporary_path = Path(temporary_name)
-            try:
-                payload = {
-                    "version": 1,
-                    "samples": [asdict(sample) for sample in self._samples],
-                }
-                with os.fdopen(descriptor, "w", encoding="utf-8") as data_file:
-                    json.dump(payload, data_file, separators=(",", ":"))
-                    data_file.flush()
-                    os.fsync(data_file.fileno())
-                os.replace(temporary_path, self._storage_path)
-            finally:
-                temporary_path.unlink(missing_ok=True)
+            atomic_write_text(self._storage_path, json.dumps(payload, separators=(",", ":")))
         except OSError as exc:
             logging.warning("Could not persist latency data: %s", exc)
 

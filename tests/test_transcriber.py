@@ -15,7 +15,6 @@ from dictate.transcriber import (
     ModelUnavailableError,
     Transcriber,
     configure_offline_mode,
-    download_model,
 )
 
 
@@ -23,6 +22,8 @@ class OfflineModeTests(unittest.TestCase):
     def test_updates_already_imported_huggingface_state(self) -> None:
         from huggingface_hub import constants
 
+        # Leave the process offline afterwards even if an assertion fails.
+        self.addCleanup(configure_offline_mode, offline=True)
         configure_offline_mode(offline=False)
         self.assertFalse(constants.HF_HUB_OFFLINE)
 
@@ -99,16 +100,6 @@ class OfflineModeTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "invalid weights"):
             engine.load()
-
-    @mock.patch("dictate.model_manager.ModelManager")
-    def test_legacy_download_helper_uses_provisioning_child(
-        self,
-        manager_type: mock.Mock,
-    ) -> None:
-        download_model("example/whisper", "en")
-
-        manager_type.assert_called_once_with("whisper", "example/whisper", "en")
-        manager_type.return_value.download.assert_called_once_with()
 
 
 @unittest.skipUnless(

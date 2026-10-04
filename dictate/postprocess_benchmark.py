@@ -50,7 +50,7 @@ def build_worst_case_fixture() -> tuple[
         for index in range(BENCHMARK_RULE_COUNT - 1)
     )
     longest_rule = PhraseRule(f"{shared_prefix}hit", "TOKEN_LONGEST")
-    rules = short_rules + (longest_rule,)
+    rules = (*short_rules, longest_rule)
     macros = tuple(
         PhraseRule(f"insert macro {index}", f"MACRO_{index}")
         for index in range(BENCHMARK_MACRO_COUNT)

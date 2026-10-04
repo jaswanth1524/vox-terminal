@@ -84,7 +84,8 @@ def _set_huggingface_offline(offline: bool) -> None:
 
     hub_constants = sys.modules.get("huggingface_hub.constants")
     if hub_constants is not None:
-        hub_constants.HF_HUB_OFFLINE = offline
+        # Module constant read at call time by huggingface_hub; patched in place.
+        setattr(hub_constants, "HF_HUB_OFFLINE", offline)  # noqa: B010
 
 
 def _offline_socket_audit_hook(event: str, args: tuple[Any, ...]) -> None:

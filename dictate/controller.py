@@ -11,12 +11,14 @@ from .config import CONFIG_PATH, AppConfig, recover_config, save_config
 from .latency import LatencyHistory
 from .model_manager import DownloadCancelledError, ModelManager, ModelState
 from .paths import DEFAULT_PATHS
+from .status import ServiceStatus
 
 StatusCallback = Callable[[str], None]
 
 
 class Service(Protocol):
-    status: str
+    @property
+    def status(self) -> str: ...
 
     def start(self) -> bool: ...
 
@@ -38,7 +40,7 @@ ModelManagerFactory = Callable[[str, str, str, Callable[[ModelState], None]], Mo
 
 
 def _default_service_factory(config: AppConfig) -> Service:
-    from .__main__ import DictateService
+    from .service import DictateService
 
     return DictateService(
         config,
@@ -70,7 +72,7 @@ class AppController:
     def __post_init__(self) -> None:
         self.config, self.config_warning = recover_config(self.config_path)
         self._service: Service | None = None
-        self._status = "stopped"
+        self._status = ServiceStatus.STOPPED
         self._status_callback: StatusCallback | None = None
         self._lifecycle_lock = threading.Lock()
         self._download_lock = threading.Lock()
@@ -154,7 +156,7 @@ class AppController:
             manager.cancel()
         with self._lifecycle_lock:
             self._stop_service()
-            self._set_status("stopped")
+            self._set_status(ServiceStatus.STOPPED)
 
     def history_text(self) -> str:
         if self._service is None:
@@ -195,7 +197,7 @@ class AppController:
             except Exception as exc:
                 self.last_error = f"Model setup failed: {exc}"
                 logging.exception(self.last_error)
-                self._set_status("error")
+                self._set_status(ServiceStatus.ERROR)
                 return False
             finally:
                 self._active_download = None
@@ -205,7 +207,7 @@ class AppController:
                 return False
             if not manager.is_available():
                 self.last_error = "Model setup finished, but the model is not locally available."
-                self._set_status("error")
+                self._set_status(ServiceStatus.ERROR)
                 return False
             if persist:
                 save_config(config, self.config_path)
@@ -234,7 +236,7 @@ class AppController:
             return False
         self.last_error = getattr(service, "last_error", None) or "Vox Terminal could not start."
         self._stop_service()
-        self._set_status("error")
+        self._set_status(ServiceStatus.ERROR)
         return False
 
     def _stop_service(self) -> None:
@@ -262,4 +264,4 @@ class AppController:
     def _fail(self, context: str, exception: Exception) -> None:
         self.last_error = f"{context}: {exception}"
         logging.exception(self.last_error)
-        self._set_status("error")
+        self._set_status(ServiceStatus.ERROR)

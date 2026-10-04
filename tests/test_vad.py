@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from dictate.vad import SileroVadAutoStop, StreamingEnergyVad
+from dictate.vad import StreamingEnergyVad
 
 SAMPLE_RATE = 16_000
 
@@ -135,9 +135,6 @@ class VadTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "reset"):
             vad.process(np.zeros(160, dtype=np.float32), sample_rate=8_000)
-
-    def test_original_class_name_remains_compatible(self) -> None:
-        self.assertIs(SileroVadAutoStop, StreamingEnergyVad)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -12,11 +12,13 @@ class AppPaths:
     work. Logs use the conventional macOS user Library location.
     """
 
-    config: Path = Path("~/.config/dictate/config.toml").expanduser()
-    logs: Path = Path("~/Library/Logs/Vox Terminal").expanduser()
-    application_support: Path = Path(
-        "~/Library/Application Support/Vox Terminal"
-    ).expanduser()
+    config: Path = field(
+        default_factory=lambda: Path("~/.config/dictate/config.toml").expanduser()
+    )
+    logs: Path = field(default_factory=lambda: Path("~/Library/Logs/Vox Terminal").expanduser())
+    application_support: Path = field(
+        default_factory=lambda: Path("~/Library/Application Support/Vox Terminal").expanduser()
+    )
 
     @property
     def log_file(self) -> Path:

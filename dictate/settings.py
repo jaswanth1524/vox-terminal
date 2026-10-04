@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import Any
 
 from AppKit import (
     NSAlert,
@@ -103,6 +104,51 @@ def format_phrase_rules(rules: tuple[PhraseRule, ...]) -> str:
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class SettingsForm:
+    """Raw values read from the Settings window controls."""
+
+    engine_title: str
+    mode_title: str
+    language: str
+    paste_mode_title: str
+    sounds: bool
+    restore_clipboard: bool
+    voice_commands_enabled: bool
+    vocabulary: str
+    replacements: str
+    voice_macros: str
+
+
+def config_from_form(config: AppConfig, form: SettingsForm) -> AppConfig:
+    """Map Settings controls onto ``config``; raises ValueError for invalid input."""
+
+    engine = next(
+        (key for key, title in ENGINE_TITLES.items() if title == form.engine_title),
+        None,
+    )
+    if engine is None:
+        raise ValueError(f"Unknown speech engine: {form.engine_title}")
+    vocabulary = tuple(
+        term.strip() for term in form.vocabulary.splitlines() if term.strip()
+    )
+    updated = replace(
+        config,
+        engine=engine,
+        mode=form.mode_title.lower(),
+        language=form.language.strip() or "en",
+        paste_mode=form.paste_mode_title.lower(),
+        sounds=form.sounds,
+        restore_clipboard=form.restore_clipboard,
+        custom_vocabulary=vocabulary,
+        voice_commands_enabled=form.voice_commands_enabled,
+        replacement_rules=parse_phrase_rules(form.replacements, "Replacements"),
+        voice_macros=parse_phrase_rules(form.voice_macros, "Voice macros"),
+    )
+    validate_config(updated)
+    return updated
+
+
 def _label(text: str, x: float, y: float, width: float = 130) -> NSTextField:
     label = NSTextField.labelWithString_(text)
     label.setFrame_(NSMakeRect(x, y, width, 24))
@@ -110,7 +156,7 @@ def _label(text: str, x: float, y: float, width: float = 130) -> NSTextField:
 
 
 class _SettingsActions(NSObject):
-    def initWithDialog_(self, dialog: SettingsDialog) -> _SettingsActions:
+    def initWithDialog_(self, dialog: SettingsDialog) -> _SettingsActions | None:
         self = self.init()
         if self is not None:
             self.dialog = dialog
@@ -150,7 +196,7 @@ EDIT_MENU_ITEMS = (
 )
 
 
-def ensure_edit_menu(app: object = None) -> None:
+def ensure_edit_menu(app: Any = None) -> None:
     """Give the menu-bar app key equivalents so Cmd-C/V/X/A/Z work in text fields.
 
     Accessory apps have no main menu, and AppKit routes these shortcuts through it.
@@ -330,31 +376,18 @@ class SettingsDialog:
         return self.updated_config
 
     def _read_config(self) -> AppConfig:
-        vocabulary = tuple(
-            term.strip()
-            for term in str(self.vocabulary.string()).splitlines()
-            if term.strip()
-        )
-        replacement_rules = parse_phrase_rules(
-            str(self.replacements.string()), "Replacements"
-        )
-        voice_macros = parse_phrase_rules(str(self.voice_macros.string()), "Voice macros")
-        updated = replace(
+        return config_from_form(
             self.config,
-            engine=next(
-                key
-                for key, title in ENGINE_TITLES.items()
-                if title == str(self.engine.titleOfSelectedItem())
+            SettingsForm(
+                engine_title=str(self.engine.titleOfSelectedItem()),
+                mode_title=str(self.mode.titleOfSelectedItem()),
+                language=str(self.language.stringValue()),
+                paste_mode_title=str(self.paste_mode.titleOfSelectedItem()),
+                sounds=bool(self.sounds.state()),
+                restore_clipboard=bool(self.restore.state()),
+                voice_commands_enabled=bool(self.voice_commands_enabled.state()),
+                vocabulary=str(self.vocabulary.string()),
+                replacements=str(self.replacements.string()),
+                voice_macros=str(self.voice_macros.string()),
             ),
-            mode=str(self.mode.titleOfSelectedItem()).lower(),
-            language=str(self.language.stringValue()).strip() or "en",
-            paste_mode=str(self.paste_mode.titleOfSelectedItem()).lower(),
-            sounds=bool(self.sounds.state()),
-            restore_clipboard=bool(self.restore.state()),
-            custom_vocabulary=vocabulary,
-            voice_commands_enabled=bool(self.voice_commands_enabled.state()),
-            replacement_rules=replacement_rules,
-            voice_macros=voice_macros,
         )
-        validate_config(updated)
-        return updated
