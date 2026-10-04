@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections import deque
+from collections.abc import Iterable
+
+from .config import PhraseRule
 
 KNOWN_SILENCE_HALLUCINATIONS = {
     "",
@@ -14,6 +19,23 @@ KNOWN_SILENCE_HALLUCINATIONS = {
     "thanks for watching!",
     "you",
 }
+
+BUILTIN_VOICE_COMMANDS = (
+    PhraseRule("new line", "\n"),
+    PhraseRule("new paragraph", "\n\n"),
+    PhraseRule("tab", "\t"),
+    PhraseRule("open quote", '"'),
+    PhraseRule("close quote", '"'),
+    PhraseRule("period", "."),
+    PhraseRule("comma", ","),
+    PhraseRule("question mark", "?"),
+    PhraseRule("exclamation mark", "!"),
+    PhraseRule("colon", ":"),
+    PhraseRule("semicolon", ";"),
+)
+
+_COMMAND_TRAILING_PUNCTUATION = ".,!?"
+_LITERAL_PREFIX = re.compile(r"^(\S+)\s+(.+)$", re.DOTALL)
 
 
 def clean_transcript(
@@ -33,7 +55,247 @@ def clean_transcript(
     return cleaned
 
 
+class TranscriptPostprocessor:
+    """Apply deterministic local commands and pronunciation corrections."""
+
+    def __init__(
+        self,
+        *,
+        replacement_rules: Iterable[PhraseRule] = (),
+        voice_macros: Iterable[PhraseRule] = (),
+        voice_commands_enabled: bool = True,
+    ) -> None:
+        self.voice_commands_enabled = voice_commands_enabled
+        self._commands = {
+            _normalize_command(rule.spoken): rule.output for rule in BUILTIN_VOICE_COMMANDS
+        }
+        # User macros intentionally override safe built-ins.
+        for rule in voice_macros:
+            normalized = _normalize_command(rule.spoken)
+            if _contains_letter_or_number(normalized):
+                self._commands[normalized] = rule.output
+        self._replacement_trie = _build_replacement_trie(replacement_rules)
+
+    def process(
+        self,
+        transcript: str | None,
+        *,
+        rms: float | None = None,
+        silence_rms_threshold: float = 0.002,
+    ) -> str:
+        cleaned = clean_transcript(
+            transcript,
+            rms=rms,
+            silence_rms_threshold=silence_rms_threshold,
+        )
+        if not cleaned:
+            return ""
+
+        literal = _LITERAL_PREFIX.fullmatch(cleaned)
+        if literal is not None and _canonical_casefold(literal.group(1)) == "literal":
+            return literal.group(2).strip()
+
+        if self.voice_commands_enabled:
+            command = self._commands.get(_normalize_command(cleaned))
+            if command is not None:
+                return command
+
+        if self._replacement_trie is None:
+            return cleaned
+        return _apply_replacements(cleaned, self._replacement_trie)
+
+
 def _is_known_silence_hallucination(text: str) -> bool:
     normalized = re.sub(r"\s+", " ", text.casefold()).strip()
     normalized = normalized.strip('"“”')
     return normalized in KNOWN_SILENCE_HALLUCINATIONS
+
+
+def _normalize_command(text: str) -> str:
+    normalized = _canonical_casefold(_collapse_whitespace(text))
+    return normalized.rstrip(_COMMAND_TRAILING_PUNCTUATION).rstrip()
+
+
+def _normalize_replacement(text: str) -> str:
+    return _canonical_casefold(_collapse_whitespace(text))
+
+
+def _canonical_casefold(text: str) -> str:
+    return unicodedata.normalize("NFD", text.casefold())
+
+
+def _contains_letter_or_number(text: str) -> bool:
+    return any(character.isalnum() for character in text)
+
+
+def _collapse_whitespace(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+class _TrieNode:
+    def __init__(self) -> None:
+        self.children: dict[str, _TrieNode] = {}
+        self.failure: _TrieNode | None = None
+        self.terminal: _CompiledRule | None = None
+        self.matches: tuple[_CompiledRule, ...] = ()
+        self.open_end_matches: tuple[_CompiledRule, ...] = ()
+
+
+class _CompiledRule:
+    def __init__(self, phrase: str, normalized_length: int, output: str) -> None:
+        self.output = output
+        self.normalized_length = normalized_length
+        self.starts_with_word = _is_word_character(phrase[0])
+        self.ends_with_word = _is_word_character(phrase[-1])
+
+
+def _build_replacement_trie(rules: Iterable[PhraseRule]) -> _TrieNode | None:
+    rules = list(rules)
+    if not rules:
+        return None
+
+    root = _TrieNode()
+    for rule in rules:
+        phrase = _collapse_whitespace(rule.spoken)
+        normalized = _normalize_replacement(phrase)
+        if not _contains_letter_or_number(normalized):
+            continue
+        node = root
+        for character in normalized:
+            node = node.children.setdefault(character, _TrieNode())
+        node.terminal = _CompiledRule(phrase, len(normalized), rule.output)
+    if not root.children:
+        return None
+    _populate_failure_links(root)
+    return root
+
+
+def _populate_failure_links(root: _TrieNode) -> None:
+    root.failure = root
+    queue: deque[_TrieNode] = deque()
+    for child in root.children.values():
+        child.failure = root
+        child.matches = (child.terminal,) if child.terminal is not None else ()
+        child.open_end_matches = tuple(
+            rule for rule in child.matches if not rule.ends_with_word
+        )
+        queue.append(child)
+
+    while queue:
+        node = queue.popleft()
+        for character, child in node.children.items():
+            fallback = node.failure or root
+            while fallback is not root and character not in fallback.children:
+                fallback = fallback.failure or root
+            failure = fallback.children.get(character, root)
+            child.failure = failure
+            own_match = (child.terminal,) if child.terminal is not None else ()
+            child.matches = own_match + failure.matches
+            child.open_end_matches = tuple(
+                rule for rule in child.matches if not rule.ends_with_word
+            )
+            queue.append(child)
+
+
+def _apply_replacements(text: str, root: _TrieNode) -> str:
+    characters, starts, ends = _casefolded_text_units(text)
+    if not characters:
+        return text
+
+    best_matches: dict[int, tuple[int, int, int, str]] = {}
+    node = root
+    for unit_end, character in enumerate(characters):
+        while node is not root and character not in node.children:
+            node = node.failure or root
+        node = node.children.get(character, root)
+        candidate_end = unit_end + 1
+        original_end = ends[unit_end]
+        followed_by_word = (
+            original_end < len(text) and _is_word_character(text[original_end])
+        )
+        candidates = node.open_end_matches if followed_by_word else node.matches
+        for rule in candidates:
+            unit_start = candidate_end - rule.normalized_length
+            # Never begin or finish in the middle of a casefold or canonical
+            # decomposition expansion belonging to one original grapheme.
+            if unit_start > 0 and starts[unit_start] == starts[unit_start - 1]:
+                continue
+            if (
+                candidate_end < len(characters)
+                and starts[candidate_end] == starts[candidate_end - 1]
+            ):
+                continue
+            original_start = starts[unit_start]
+            if not _has_valid_boundaries(text, original_start, original_end, rule):
+                continue
+            previous = best_matches.get(unit_start)
+            if previous is None or candidate_end > previous[0]:
+                best_matches[unit_start] = (
+                    candidate_end,
+                    original_start,
+                    original_end,
+                    rule.output,
+                )
+
+    output: list[str] = []
+    original_cursor = 0
+    unit_index = 0
+    while unit_index < len(characters):
+        best_match = best_matches.get(unit_index)
+        if best_match is None:
+            unit_index += 1
+            continue
+        unit_index, original_start, original_end, replacement = best_match
+        output.append(text[original_cursor:original_start])
+        output.append(replacement)
+        original_cursor = original_end
+
+    output.append(text[original_cursor:])
+    return "".join(output)
+
+
+def _casefolded_text_units(text: str) -> tuple[list[str], list[int], list[int]]:
+    characters: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    index = 0
+    while index < len(text):
+        if text[index].isspace():
+            whitespace_start = index
+            while index < len(text) and text[index].isspace():
+                index += 1
+            characters.append(" ")
+            starts.append(whitespace_start)
+            ends.append(index)
+            continue
+        cluster_start = index
+        index += 1
+        while index < len(text) and unicodedata.category(text[index]).startswith("M"):
+            index += 1
+        folded = _canonical_casefold(text[cluster_start:index])
+        for character in folded:
+            characters.append(character)
+            starts.append(cluster_start)
+            ends.append(index)
+    return characters, starts, ends
+
+
+def _has_valid_boundaries(
+    text: str,
+    start: int,
+    end: int,
+    rule: _CompiledRule,
+) -> bool:
+    if rule.starts_with_word and start > 0 and _is_word_character(text[start - 1]):
+        return False
+    return not (
+        rule.ends_with_word and end < len(text) and _is_word_character(text[end])
+    )
+
+
+def _is_word_character(character: str) -> bool:
+    return (
+        character.isalnum()
+        or character == "_"
+        or unicodedata.category(character).startswith("M")
+    )

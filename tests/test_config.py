@@ -4,7 +4,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dictate.config import AppConfig, as_toml_example, load_config, save_config
+from dictate.config import (
+    MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH,
+    AppConfig,
+    PhraseRule,
+    as_toml_example,
+    load_config,
+    save_config,
+)
 
 
 class ConfigTests(unittest.TestCase):
@@ -17,12 +24,170 @@ class ConfigTests(unittest.TestCase):
                 sounds=False,
                 initial_prompt='Say "bonjour"',
                 custom_vocabulary=("Vox Terminal", "café"),
+                voice_commands_enabled=False,
+                replacement_rules=(
+                    PhraseRule(spoken="cube control", output=' kubectl "get"\\path\n'),
+                ),
+                voice_macros=(PhraseRule(spoken="signature", output="Best,\nJaswanth"),),
             )
 
             save_config(config, path)
 
             self.assertEqual(load_config(path), config)
             self.assertFalse(any(path.parent.glob("*.tmp")))
+
+            saved = path.read_text(encoding="utf-8")
+            self.assertIn(
+                'replacement_rules = [{ spoken = "cube control", '
+                'output = " kubectl \\"get\\"\\\\path\\n" }]',
+                saved,
+            )
+
+    def test_loads_phrase_rules_as_tuples_and_trims_only_spoken_edges(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                "\n".join(
+                    [
+                        'replacement_rules = [{ spoken = "  Cube   Control  ", '
+                        'output = "  kubectl\\n" }]',
+                        'voice_macros = [{ spoken = "  sign off  ", output = " Best, " }]',
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            config = load_config(path)
+
+        self.assertEqual(
+            config.replacement_rules,
+            (PhraseRule(spoken="Cube   Control", output="  kubectl\n"),),
+        )
+        self.assertEqual(
+            config.voice_macros,
+            (PhraseRule(spoken="sign off", output=" Best, "),),
+        )
+
+    def test_rejects_invalid_phrase_rule_toml(self) -> None:
+        invalid_configs = (
+            ('replacement_rules = "cube control"', "replacement_rules"),
+            ('replacement_rules = ["cube control"]', "inline table"),
+            ('replacement_rules = [{ spoken = "cube control" }]', "missing output"),
+            (
+                'replacement_rules = [{ spoken = "cube control", output = "x", extra = "y" }]',
+                "unknown extra",
+            ),
+            ('replacement_rules = [{ spoken = " ", output = "x" }]', "spoken"),
+            ('replacement_rules = [{ spoken = "cube control", output = "" }]', "output"),
+            ('replacement_rules = [{ spoken = 1, output = "x" }]', "spoken"),
+            ('voice_macros = [{ spoken = "sign off", output = 1 }]', "output"),
+            ('voice_macros = [{ spoken = "bad => phrase", output = "x" }]', "cannot"),
+            ('voice_macros = [{ spoken = "bad\\nphrase", output = "x" }]', "cannot"),
+            ('voice_macros = [{ spoken = "!", output = "x" }]', "letter or number"),
+            ('replacement_rules = [{ spoken = "!!!", output = "x" }]', "letter or number"),
+        )
+        for source, message in invalid_configs:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "config.toml"
+                path.write_text(source, encoding="utf-8")
+
+                with self.assertRaisesRegex(ValueError, message):
+                    load_config(path)
+
+    def test_rejects_too_many_phrase_rules(self) -> None:
+        config = AppConfig(
+            replacement_rules=tuple(
+                PhraseRule(spoken=f"phrase {index}", output=str(index))
+                for index in range(101)
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+
+            with self.assertRaisesRegex(ValueError, "at most 100"):
+                save_config(config, path)
+            self.assertFalse(path.exists())
+
+    def test_rejects_normalized_duplicate_replacement_phrases(self) -> None:
+        config = AppConfig(
+            replacement_rules=(
+                PhraseRule(spoken="Cube   Control", output="kubectl"),
+                PhraseRule(spoken="  cube control ", output="other"),
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            with self.assertRaisesRegex(ValueError, "duplicate spoken phrase"):
+                save_config(config, path)
+
+    def test_rejects_canonically_equivalent_duplicate_phrases(self) -> None:
+        config = AppConfig(
+            replacement_rules=(
+                PhraseRule(spoken="café", output="first"),
+                PhraseRule(spoken="cafe\N{COMBINING ACUTE ACCENT}", output="second"),
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            with self.assertRaisesRegex(ValueError, "duplicate spoken phrase"):
+                save_config(config, path)
+
+    def test_spoken_phrase_limit_uses_canonical_normalized_length(self) -> None:
+        decomposed_character = "e\N{COMBINING ACUTE ACCENT}"
+        repeats_at_limit = (
+            MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH // len(decomposed_character)
+        )
+        at_limit = PhraseRule(
+            spoken=decomposed_character * repeats_at_limit,
+            output="accepted",
+        )
+        over_limit = PhraseRule(
+            spoken=decomposed_character * (repeats_at_limit + 1),
+            output="rejected",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            accepted_path = Path(tmp) / "accepted.toml"
+            save_config(AppConfig(replacement_rules=(at_limit,)), accepted_path)
+            self.assertEqual(load_config(accepted_path).replacement_rules, (at_limit,))
+
+            with self.assertRaisesRegex(ValueError, "at most 128 normalized characters"):
+                save_config(
+                    AppConfig(replacement_rules=(over_limit,)),
+                    Path(tmp) / "rejected.toml",
+                )
+
+    def test_macro_duplicate_normalization_ignores_sentence_punctuation(self) -> None:
+        config = AppConfig(
+            voice_macros=(
+                PhraseRule(spoken="Ship it!", output="first"),
+                PhraseRule(spoken="  ship IT, ", output="second"),
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            with self.assertRaisesRegex(ValueError, "duplicate spoken phrase"):
+                save_config(config, path)
+
+    def test_old_config_loads_with_voice_rule_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                '\n'.join(
+                    [
+                        'engine = "whisper"',
+                        'custom_vocabulary = [" Claude Code ", "kubectl"]',
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            config = load_config(path)
+
+        self.assertEqual(config.engine, "whisper")
+        self.assertEqual(config.custom_vocabulary, ("Claude Code", "kubectl"))
+        self.assertTrue(config.voice_commands_enabled)
+        self.assertEqual(config.replacement_rules, ())
+        self.assertEqual(config.voice_macros, ())
 
     def test_allows_toggle_and_keystroke_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -48,6 +213,36 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unknown config"):
                 load_config(path)
 
+    def test_lenient_load_ignores_keys_from_other_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text('mode = "toggle"\nfuture_setting = 1\n', encoding="utf-8")
+            with self.assertLogs(level="WARNING") as logs:
+                config = load_config(path, strict=False)
+
+        self.assertEqual(config.mode, "toggle")
+        self.assertIn("future_setting", "\n".join(logs.output))
+
+    def test_save_backs_up_config_with_unknown_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            original = 'mode = "toggle"\nfuture_setting = 1\n'
+            path.write_text(original, encoding="utf-8")
+            with self.assertLogs(level="WARNING"):
+                save_config(AppConfig(), path)
+
+            backup = path.with_name("config.toml.bak")
+            self.assertEqual(backup.read_text(encoding="utf-8"), original)
+            self.assertNotIn("future_setting", path.read_text(encoding="utf-8"))
+
+    def test_save_skips_backup_for_known_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text('mode = "toggle"\n', encoding="utf-8")
+            save_config(AppConfig(), path)
+
+            self.assertFalse(path.with_name("config.toml.bak").exists())
+
     def test_example_includes_phase_2_controls(self) -> None:
         example = as_toml_example(AppConfig())
         self.assertIn('mode = "hold"', example)
@@ -60,6 +255,7 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("history_size = 20", example)
         self.assertIn("vad_auto_stop = true", example)
         self.assertIn("vad_silence_seconds = 1.0", example)
+        self.assertIn("voice_commands_enabled = true", example)
 
     def test_builds_whisper_prompt_from_initial_prompt_and_vocabulary(self) -> None:
         config = AppConfig(

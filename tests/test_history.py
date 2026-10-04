@@ -17,7 +17,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_ignores_empty_text_and_can_clear(self) -> None:
         history = TranscriptHistory(max_size=5)
-        history.add("  ")
+        history.add("")
         history.add("hello")
         history.clear()
 
@@ -29,6 +29,13 @@ class HistoryTests(unittest.TestCase):
         history.add("hello world", created_at=datetime(2026, 1, 1, 10, 30, 5))
 
         self.assertEqual(history.render(), "1. [10:30:05] hello world")
+
+    def test_preserves_exact_control_characters_and_renders_them_visibly(self) -> None:
+        history = TranscriptHistory(max_size=5)
+        history.add("\n\t", created_at=datetime(2026, 1, 1, 10, 30, 5))
+
+        self.assertEqual(history.entries()[0].text, "\n\t")
+        self.assertEqual(history.render(), r"1. [10:30:05] \n\t")
 
 
 if __name__ == "__main__":

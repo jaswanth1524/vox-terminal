@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from dictate.__main__ import DictateService
-from dictate.config import AppConfig
+from dictate.config import AppConfig, PhraseRule
 from dictate.history import TranscriptHistory
 from dictate.recorder import Recording
 
@@ -181,6 +181,34 @@ class ServiceTests(unittest.TestCase):
         service.clear_performance_data()
 
         self.assertEqual(service.latency_history.samples(), ())
+
+    def test_transcript_rules_are_applied_before_paste_and_history(self) -> None:
+        history = TranscriptHistory(max_size=5)
+        injector = FakeInjector()
+        transcriber = FakeTranscriber()
+        transcriber.transcribe = lambda _audio: "run cube control"
+        service = DictateService(
+            AppConfig(
+                sounds=False,
+                replacement_rules=(PhraseRule("cube control", "kubectl"),),
+            ),
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=injector,
+            history=history,
+        )
+        now = time.monotonic()
+        recording = Recording(
+            audio=np.ones(160, dtype=np.float32),
+            sample_rate=16_000,
+            started_at=now - 1,
+            stopped_at=now,
+        )
+
+        service._transcribe_and_inject(recording)
+
+        self.assertEqual(injector.injected, ["run kubectl"])
+        self.assertEqual([entry.text for entry in history.entries()], ["run kubectl"])
+        self.assertEqual(len(service.latency_history.samples()), 1)
 
     def test_vad_auto_stop_stops_toggle_recording(self) -> None:
         recorder = FakeRecorder(duration=2.0)

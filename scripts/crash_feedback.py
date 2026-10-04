@@ -14,6 +14,10 @@ CRASH_BOUNDARY_PATTERNS = (
     "test_controller.py",
     "test_menubar.py",
     "test_logging_config.py",
+    "test_config.py",
+    "test_postprocess.py",
+    "test_postprocess_benchmark.py",
+    "test_settings.py",
 )
 
 

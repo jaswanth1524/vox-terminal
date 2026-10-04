@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from AppKit import (
+    NSAlert,
     NSApp,
     NSBackingStoreBuffered,
     NSButton,
@@ -18,12 +19,86 @@ from AppKit import (
 )
 from Foundation import NSObject
 
-from .config import AppConfig, validate_config
+from .config import AppConfig, PhraseRule, validate_config
 
 ENGINE_TITLES = {
     "parakeet": "Parakeet — Fast English",
     "whisper": "Whisper — Multilingual",
 }
+
+
+def _decode_rule_output(value: str, field_name: str, line_number: int) -> str:
+    decoded: list[str] = []
+    index = 0
+    escapes = {"n": "\n", "s": " ", "t": "\t", "\\": "\\"}
+    while index < len(value):
+        character = value[index]
+        if character != "\\":
+            decoded.append(character)
+            index += 1
+            continue
+        if index + 1 >= len(value):
+            raise ValueError(
+                f"{field_name}, line {line_number}: dangling escape in output"
+            )
+        escaped = value[index + 1]
+        if escaped not in escapes:
+            raise ValueError(
+                f"{field_name}, line {line_number}: unsupported escape \\{escaped}"
+            )
+        decoded.append(escapes[escaped])
+        index += 2
+    return "".join(decoded)
+
+
+def parse_phrase_rules(text: str, field_name: str) -> tuple[PhraseRule, ...]:
+    """Parse editable ``spoken => output`` rules with line-specific errors."""
+
+    rules: list[PhraseRule] = []
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip(" \t"):
+            continue
+        spoken, delimiter, output = line.partition("=>")
+        if not delimiter:
+            raise ValueError(
+                f"{field_name}, line {line_number}: missing delimiter; "
+                "expected 'spoken => output'"
+            )
+        spoken = spoken.strip()
+        # Whitespace around the editable syntax is presentation-only. Intentional
+        # edge spaces are represented as ``\s`` so they survive round trips.
+        output = output.strip(" \t")
+        if not spoken:
+            raise ValueError(f"{field_name}, line {line_number}: spoken phrase is empty")
+        if not output:
+            raise ValueError(f"{field_name}, line {line_number}: output is empty")
+        rules.append(
+            PhraseRule(
+                spoken=spoken,
+                output=_decode_rule_output(output, field_name, line_number),
+            )
+        )
+    return tuple(rules)
+
+
+def format_phrase_rules(rules: tuple[PhraseRule, ...]) -> str:
+    """Format phrase rules for editing without losing control characters."""
+
+    lines = []
+    for rule in rules:
+        leading_spaces = len(rule.output) - len(rule.output.lstrip(" "))
+        remainder = rule.output[leading_spaces:]
+        trailing_spaces = len(remainder) - len(remainder.rstrip(" "))
+        core_end = len(rule.output) - trailing_spaces if trailing_spaces else None
+        output = rule.output[leading_spaces:core_end]
+        output = (
+            output.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
+        )
+        output = (
+            (r"\s" * leading_spaces) + output + (r"\s" * trailing_spaces)
+        )
+        lines.append(f"{rule.spoken} => {output}")
+    return "\n".join(lines)
 
 
 def _label(text: str, x: float, y: float, width: float = 130) -> NSTextField:
@@ -40,6 +115,15 @@ class _SettingsActions(NSObject):
         return self
 
     def save_(self, _sender: object) -> None:
+        try:
+            self.dialog.updated_config = self.dialog._read_config()
+        except Exception as exc:
+            alert = NSAlert.alloc().init()
+            alert.setMessageText_("Could not save settings")
+            alert.setInformativeText_(str(exc))
+            alert.addButtonWithTitle_("OK")
+            alert.runModal()
+            return
         self.dialog.accepted = True
         NSApp.stopModalWithCode_(1)
 
@@ -53,8 +137,9 @@ class SettingsDialog:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self.accepted = False
+        self.updated_config: AppConfig | None = None
         self.window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-            NSMakeRect(0, 0, 500, 474),
+            NSMakeRect(0, 0, 640, 660),
             NSWindowStyleMaskTitled | NSWindowStyleMaskClosable,
             NSBackingStoreBuffered,
             False,
@@ -63,63 +148,107 @@ class SettingsDialog:
         self.window.center()
         content = self.window.contentView()
 
-        content.addSubview_(_label("Speech engine", 24, 418))
+        content.addSubview_(_label("Speech engine", 24, 616))
         self.engine = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(170, 418, 290, 26), False
+            NSMakeRect(180, 616, 420, 26), False
         )
         self.engine.addItemsWithTitles_(list(ENGINE_TITLES.values()))
         self.engine.selectItemWithTitle_(ENGINE_TITLES[config.engine])
         content.addSubview_(self.engine)
 
-        content.addSubview_(_label("Recording mode", 24, 374))
+        content.addSubview_(_label("Recording mode", 24, 580))
         self.mode = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(170, 374, 290, 26), False
+            NSMakeRect(180, 580, 420, 26), False
         )
         self.mode.addItemsWithTitles_(["Hold", "Toggle"])
         self.mode.selectItemWithTitle_(config.mode.title())
         content.addSubview_(self.mode)
 
-        content.addSubview_(_label("Language", 24, 330))
-        self.language = NSTextField.alloc().initWithFrame_(NSMakeRect(170, 330, 290, 24))
+        content.addSubview_(_label("Language", 24, 544))
+        self.language = NSTextField.alloc().initWithFrame_(NSMakeRect(180, 544, 420, 24))
         self.language.setStringValue_(config.language)
         self.language.setPlaceholderString_("en")
         content.addSubview_(self.language)
 
-        content.addSubview_(_label("Paste method", 24, 286))
+        content.addSubview_(_label("Paste method", 24, 508))
         self.paste_mode = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(170, 286, 290, 26), False
+            NSMakeRect(180, 508, 420, 26), False
         )
         self.paste_mode.addItemsWithTitles_(["Clipboard", "Keystroke"])
         self.paste_mode.selectItemWithTitle_(config.paste_mode.title())
         content.addSubview_(self.paste_mode)
 
-        self.sounds = self._checkbox("Play start and stop sounds", 170, 244, config.sounds)
+        self.sounds = self._checkbox("Play start and stop sounds", 180, 472, config.sounds)
         self.restore = self._checkbox(
-            "Restore text clipboard after pasting", 170, 208, config.restore_clipboard
+            "Restore text clipboard after pasting", 180, 440, config.restore_clipboard
         )
         content.addSubview_(self.sounds)
         content.addSubview_(self.restore)
 
-        content.addSubview_(_label("Vocabulary", 24, 162))
-        hint = _label("One term per line", 24, 138)
+        self.voice_commands_enabled = self._checkbox(
+            "Enable exact-utterance voice commands",
+            180,
+            408,
+            config.voice_commands_enabled,
+        )
+        content.addSubview_(self.voice_commands_enabled)
+
+        content.addSubview_(_label("Vocabulary", 24, 374))
+        hint = _label("One term per line", 180, 374, width=420)
         hint.setTextColor_(hint.textColor().colorWithAlphaComponent_(0.65))
         content.addSubview_(hint)
-        scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(170, 104, 290, 82))
+        scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 312, 420, 56))
         scroll.setHasVerticalScroller_(True)
-        self.vocabulary = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, 276, 82))
+        self.vocabulary = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, 406, 56))
         self.vocabulary.setString_("\n".join(config.custom_vocabulary))
         scroll.setDocumentView_(self.vocabulary)
         content.addSubview_(scroll)
 
+        content.addSubview_(_label("Replacements", 24, 282))
+        replacement_hint = _label(
+            r"One per line: spoken => output (escapes: \n, \s, \t, \\)",
+            180,
+            282,
+            width=420,
+        )
+        replacement_hint.setTextColor_(
+            replacement_hint.textColor().colorWithAlphaComponent_(0.65)
+        )
+        content.addSubview_(replacement_hint)
+        replacement_scroll = NSScrollView.alloc().initWithFrame_(
+            NSMakeRect(180, 194, 420, 80)
+        )
+        replacement_scroll.setHasVerticalScroller_(True)
+        self.replacements = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, 406, 80))
+        self.replacements.setString_(format_phrase_rules(config.replacement_rules))
+        replacement_scroll.setDocumentView_(self.replacements)
+        content.addSubview_(replacement_scroll)
+
+        content.addSubview_(_label("Voice macros", 24, 164))
+        macro_hint = _label(
+            r"One per line: spoken => output (custom macros override built-ins)",
+            180,
+            164,
+            width=420,
+        )
+        macro_hint.setTextColor_(macro_hint.textColor().colorWithAlphaComponent_(0.65))
+        content.addSubview_(macro_hint)
+        macro_scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 70, 420, 86))
+        macro_scroll.setHasVerticalScroller_(True)
+        self.voice_macros = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, 406, 86))
+        self.voice_macros.setString_(format_phrase_rules(config.voice_macros))
+        macro_scroll.setDocumentView_(self.voice_macros)
+        content.addSubview_(macro_scroll)
+
         self.actions = _SettingsActions.alloc().initWithDialog_(self)
-        cancel = self._button("Cancel", 292, 28, "cancel:")
-        save = self._button("Save & Restart", 372, 28, "save:", width=88)
+        cancel = self._button("Cancel", 432, 22, "cancel:")
+        save = self._button("Save & Restart", 512, 22, "save:", width=88)
         save.setKeyEquivalent_("\r")
         content.addSubview_(cancel)
         content.addSubview_(save)
 
     def _checkbox(self, title: str, x: float, y: float, enabled: bool) -> NSButton:
-        button = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, 290, 24))
+        button = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, 420, 24))
         button.setButtonType_(NSSwitchButton)
         button.setTitle_(title)
         button.setState_(1 if enabled else 0)
@@ -146,11 +275,18 @@ class SettingsDialog:
         self.window.orderOut_(None)
         if not self.accepted:
             return None
+        return self.updated_config
+
+    def _read_config(self) -> AppConfig:
         vocabulary = tuple(
             term.strip()
             for term in str(self.vocabulary.string()).splitlines()
             if term.strip()
         )
+        replacement_rules = parse_phrase_rules(
+            str(self.replacements.string()), "Replacements"
+        )
+        voice_macros = parse_phrase_rules(str(self.voice_macros.string()), "Voice macros")
         updated = replace(
             self.config,
             engine=next(
@@ -164,6 +300,9 @@ class SettingsDialog:
             sounds=bool(self.sounds.state()),
             restore_clipboard=bool(self.restore.state()),
             custom_vocabulary=vocabulary,
+            voice_commands_enabled=bool(self.voice_commands_enabled.state()),
+            replacement_rules=replacement_rules,
+            voice_macros=voice_macros,
         )
         validate_config(updated)
         return updated

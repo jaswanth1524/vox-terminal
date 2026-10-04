@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
 import tempfile
 import tomllib
+import unicodedata
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -14,6 +17,15 @@ CONFIG_PATH = DEFAULT_PATHS.config
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 DEFAULT_PARAKEET_BEAM_SIZE = 2
+MAX_PHRASE_RULES = 100
+# Bound matcher construction and per-transcript work using the canonical rule key.
+MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH = 128
+
+
+@dataclass(frozen=True)
+class PhraseRule:
+    spoken: str
+    output: str
 
 
 @dataclass(frozen=True)
@@ -34,6 +46,9 @@ class AppConfig:
     silence_rms_threshold: float = 0.002
     initial_prompt: str | None = None
     custom_vocabulary: tuple[str, ...] = ()
+    voice_commands_enabled: bool = True
+    replacement_rules: tuple[PhraseRule, ...] = ()
+    voice_macros: tuple[PhraseRule, ...] = ()
     history_size: int = 20
     vad_auto_stop: bool = True
     vad_silence_seconds: float = 1.0
@@ -56,24 +71,111 @@ class AppConfig:
         return self.parakeet_model if self.engine == "parakeet" else self.model
 
 
-def load_config(path: Path = CONFIG_PATH) -> AppConfig:
+def _phrase_rules_from_toml(value: Any, key: str, path: Path) -> Any:
+    if not isinstance(value, list):
+        return value
+
+    rules: list[PhraseRule] = []
+    expected_keys = {"spoken", "output"}
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"{path}: {key} item {index} must be an inline table")
+        actual_keys = set(item)
+        if actual_keys != expected_keys:
+            missing = sorted(expected_keys - actual_keys)
+            unknown = sorted(actual_keys - expected_keys)
+            details: list[str] = []
+            if missing:
+                details.append(f"missing {', '.join(missing)}")
+            if unknown:
+                details.append(f"unknown {', '.join(unknown)}")
+            raise ValueError(f"{path}: {key} item {index} has {', '.join(details)}")
+        spoken = item["spoken"]
+        rules.append(
+            PhraseRule(
+                spoken=spoken.strip() if isinstance(spoken, str) else spoken,
+                output=item["output"],
+            )
+        )
+    return tuple(rules)
+
+
+def _normalized_spoken(spoken: str, *, ignore_trailing_punctuation: bool) -> str:
+    normalized = unicodedata.normalize("NFD", " ".join(spoken.split()).casefold())
+    if ignore_trailing_punctuation:
+        normalized = normalized.rstrip(".?!,").rstrip()
+    return normalized
+
+
+def _validate_phrase_rules(
+    rules: Any,
+    key: str,
+    path: Path,
+    *,
+    ignore_trailing_punctuation: bool = False,
+) -> None:
+    if not isinstance(rules, tuple):
+        raise ValueError(f"{path}: {key} must be a list of inline tables")
+    if len(rules) > MAX_PHRASE_RULES:
+        raise ValueError(f"{path}: {key} must contain at most {MAX_PHRASE_RULES} rules")
+
+    normalized_phrases: set[str] = set()
+    for index, rule in enumerate(rules, start=1):
+        if not isinstance(rule, PhraseRule):
+            raise ValueError(f"{path}: {key} item {index} must be a PhraseRule")
+        if not isinstance(rule.spoken, str) or not rule.spoken.strip():
+            raise ValueError(f"{path}: {key} item {index} spoken must be a non-empty string")
+        if "=>" in rule.spoken or "\n" in rule.spoken or "\r" in rule.spoken:
+            raise ValueError(
+                f"{path}: {key} item {index} spoken cannot contain '=>' or a newline"
+            )
+        if not isinstance(rule.output, str) or not rule.output:
+            raise ValueError(f"{path}: {key} item {index} output must be a non-empty string")
+
+        normalized = _normalized_spoken(
+            rule.spoken,
+            ignore_trailing_punctuation=ignore_trailing_punctuation,
+        )
+        if not any(character.isalnum() for character in normalized):
+            raise ValueError(
+                f"{path}: {key} item {index} spoken must contain a letter or number"
+            )
+        if len(normalized) > MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH:
+            raise ValueError(
+                f"{path}: {key} item {index} spoken must be at most "
+                f"{MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH} normalized characters"
+            )
+        if normalized in normalized_phrases:
+            raise ValueError(f"{path}: {key} contains duplicate spoken phrase {rule.spoken!r}")
+        normalized_phrases.add(normalized)
+
+
+def load_config(path: Path = CONFIG_PATH, *, strict: bool = True) -> AppConfig:
+    """Load configuration; ``strict=False`` ignores keys from other app versions."""
+
     if not path.exists():
         return AppConfig()
 
     with path.open("rb") as config_file:
         raw = tomllib.load(config_file)
 
-    allowed = {field.name for field in fields(AppConfig)}
-    unknown = sorted(set(raw) - allowed)
+    unknown = _unknown_keys(raw)
     if unknown:
         joined = ", ".join(unknown)
-        raise ValueError(f"Unknown config key(s) in {path}: {joined}")
+        if strict:
+            raise ValueError(f"Unknown config key(s) in {path}: {joined}")
+        logging.warning("Ignoring unknown config key(s) in %s: %s", path, joined)
+        for key in unknown:
+            del raw[key]
 
     if "custom_vocabulary" in raw and isinstance(raw["custom_vocabulary"], list):
         raw["custom_vocabulary"] = tuple(
             term.strip() if isinstance(term, str) else term
             for term in raw["custom_vocabulary"]
         )
+    for key in ("replacement_rules", "voice_macros"):
+        if key in raw:
+            raw[key] = _phrase_rules_from_toml(raw[key], key, path)
 
     config = AppConfig(**raw)
     validate_config(config, path)
@@ -103,6 +205,15 @@ def validate_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         raise ValueError(f"{path}: custom_vocabulary must be a list of strings")
     if not all(isinstance(term, str) and term.strip() for term in config.custom_vocabulary):
         raise ValueError(f"{path}: custom_vocabulary must contain only non-empty strings")
+    if not isinstance(config.voice_commands_enabled, bool):
+        raise ValueError(f"{path}: voice_commands_enabled must be a boolean")
+    _validate_phrase_rules(config.replacement_rules, "replacement_rules", path)
+    _validate_phrase_rules(
+        config.voice_macros,
+        "voice_macros",
+        path,
+        ignore_trailing_punctuation=True,
+    )
     if config.history_size < 0:
         raise ValueError(f"{path}: history_size must be non-negative")
     if config.vad_silence_seconds <= 0:
@@ -131,6 +242,7 @@ def as_toml(config: AppConfig | None = None) -> str:
         "max_recording_seconds": config.max_recording_seconds,
         "silence_rms_threshold": config.silence_rms_threshold,
         "initial_prompt": config.initial_prompt,
+        "voice_commands_enabled": config.voice_commands_enabled,
         "history_size": config.history_size,
         "vad_auto_stop": config.vad_auto_stop,
         "vad_silence_seconds": config.vad_silence_seconds,
@@ -153,6 +265,18 @@ def as_toml(config: AppConfig | None = None) -> str:
             json.dumps(term, ensure_ascii=False) for term in config.custom_vocabulary
         )
         lines.append(f"custom_vocabulary = [{quoted}]")
+    for key, rules in (
+        ("replacement_rules", config.replacement_rules),
+        ("voice_macros", config.voice_macros),
+    ):
+        if rules:
+            rendered_rules = ", ".join(
+                "{ spoken = "
+                f"{json.dumps(rule.spoken, ensure_ascii=False)}, output = "
+                f"{json.dumps(rule.output, ensure_ascii=False)} }}"
+                for rule in rules
+            )
+            lines.append(f"{key} = [{rendered_rules}]")
     return "\n".join(lines) + "\n"
 
 
@@ -165,6 +289,7 @@ def save_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
 
     validate_config(config, path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    _backup_if_unknown_keys(path)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
         suffix=".tmp",
@@ -179,3 +304,22 @@ def save_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         os.replace(temporary_path, path)
     finally:
         temporary_path.unlink(missing_ok=True)
+
+
+def _unknown_keys(raw: dict[str, Any]) -> list[str]:
+    allowed = {field.name for field in fields(AppConfig)}
+    return sorted(set(raw) - allowed)
+
+
+def _backup_if_unknown_keys(path: Path) -> None:
+    """Keep settings written by another app version before rewriting them away."""
+
+    try:
+        with path.open("rb") as config_file:
+            raw = tomllib.load(config_file)
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        return
+    if _unknown_keys(raw):
+        backup_path = path.with_name(f"{path.name}.bak")
+        shutil.copy2(path, backup_path)
+        logging.warning("Backed up config with unknown keys to %s", backup_path)

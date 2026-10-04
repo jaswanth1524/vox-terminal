@@ -13,6 +13,7 @@ test:
 
 crash-check:
 	uv run --frozen python scripts/crash_feedback.py
+	uv run --frozen python scripts/benchmark_postprocess.py
 
 benchmark:
 	uv run --frozen python scripts/benchmark_latency.py

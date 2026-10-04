@@ -22,7 +22,7 @@ from .hotkey import HotkeyCallbacks, RightOptionHoldListener  # noqa: E402
 from .injector import InjectionError, TextInjector, build_injector  # noqa: E402
 from .latency import LatencyHistory, LatencySample  # noqa: E402
 from .paths import DEFAULT_PATHS  # noqa: E402
-from .postprocess import clean_transcript  # noqa: E402
+from .postprocess import TranscriptPostprocessor  # noqa: E402
 from .recorder import AudioCaptureError, Recorder, Recording  # noqa: E402
 from .transcriber import ModelUnavailableError  # noqa: E402
 from .vad import StreamingEnergyVad  # noqa: E402
@@ -137,7 +137,7 @@ def main() -> int:
         return performance_main(audit_args)
 
     try:
-        config = load_config()
+        config = load_config(strict=False)
     except Exception as exc:
         logging.error("Configuration error: %s", exc)
         return 2
@@ -194,6 +194,7 @@ class DictateService:
         history: TranscriptHistory | None = None,
         vad_auto_stop: StreamingEnergyVad | None = None,
         latency_history: LatencyHistory | None = None,
+        postprocessor: TranscriptPostprocessor | None = None,
     ) -> None:
         self.config = config
         self.recorder = recorder or Recorder(max_seconds=config.max_recording_seconds)
@@ -204,6 +205,11 @@ class DictateService:
         )
         self.history = history or TranscriptHistory(config.history_size)
         self.latency_history = latency_history or LatencyHistory()
+        self.postprocessor = postprocessor or TranscriptPostprocessor(
+            replacement_rules=config.replacement_rules,
+            voice_macros=config.voice_macros,
+            voice_commands_enabled=config.voice_commands_enabled,
+        )
         self.vad_auto_stop = vad_auto_stop or StreamingEnergyVad(
             silence_seconds=config.vad_silence_seconds,
             min_speech_seconds=config.vad_min_speech_seconds,
@@ -474,7 +480,7 @@ class DictateService:
             inference_started_ns = time.perf_counter_ns()
             transcript = self.transcriber.transcribe(recording.audio)
             inference_finished_ns = time.perf_counter_ns()
-            cleaned = clean_transcript(
+            cleaned = self.postprocessor.process(
                 transcript,
                 rms=recording.rms,
                 silence_rms_threshold=self.config.silence_rms_threshold,

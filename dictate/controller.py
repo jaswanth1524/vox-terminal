@@ -66,7 +66,7 @@ class AppController:
     last_error: str | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
-        self.config = load_config(self.config_path)
+        self.config = load_config(self.config_path, strict=False)
         self._service: Service | None = None
         self._status = "stopped"
         self._status_callback: StatusCallback | None = None

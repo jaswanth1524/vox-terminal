@@ -82,6 +82,20 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(controller.status, "model_missing")
         self.assertEqual(services, [])
 
+    def test_config_from_newer_version_still_launches(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.toml"
+            path.write_text('mode = "toggle"\nfuture_setting = true\n', encoding="utf-8")
+            with self.assertLogs(level="WARNING"):
+                controller = AppController(
+                    config_path=path,
+                    model_manager_factory=lambda _engine, _model, _language, callback: (
+                        FakeModelManager(False, callback)
+                    ),
+                )
+
+        self.assertEqual(controller.config.mode, "toggle")
+
     def test_apply_config_persists_and_restarts_service(self) -> None:
         services: list[FakeService] = []
         manager = FakeModelManager(True, lambda _state: None)

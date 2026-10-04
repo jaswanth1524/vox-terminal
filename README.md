@@ -8,6 +8,7 @@ focused terminal, editor, browser, or text field.
 - About 400 ms warm inference on the repository benchmark
 - Menu-bar controls, settings, diagnostics, history, and performance reports
 - English-first Parakeet default with optional multilingual Whisper
+- Exact voice commands and pronunciation replacements for both engines
 - Audio and transcript history remain in memory
 
 Normal use is forced offline. The only network operation is the model download
@@ -170,6 +171,9 @@ sounds = true
 paste_mode = "clipboard"
 restore_clipboard = true
 custom_vocabulary = ["Codex", "kubectl", "FastAPI"]
+voice_commands_enabled = true
+replacement_rules = [{ spoken = "cube control", output = "kubectl" }]
+voice_macros = [{ spoken = "insert my email", output = "me@example.com" }]
 vad_auto_stop = true
 vad_silence_seconds = 1.0
 ```
@@ -180,6 +184,24 @@ accuracy-first dictation. Only the selected engine is loaded into memory.
 `mode = "hold"` records while Right Option is held. With `mode = "toggle"`,
 press once to start and again to stop; streaming voice activity detection can
 also stop after trailing silence.
+
+### Voice commands and replacements
+
+Voice commands match only a complete utterance, ignoring capitalization and
+trailing sentence punctuation. Built-in commands include `new line`,
+`new paragraph`, `tab`, quote marks, and common punctuation. Say `literal`
+before a phrase to bypass commands and replacements, such as
+`literal new paragraph`.
+
+Replacement rules correct recognized phrases before they are pasted, for
+example `cube control` → `kubectl`. Custom voice macros also require a complete
+utterance and override built-in commands. Settings accepts one rule per line as
+`spoken => output`; use `\n`, `\s`, `\t`, and `\\` for newlines, spaces,
+tabs, and backslashes. Use `\s` when leading or trailing spaces must be preserved.
+Rules and macro output are stored locally as plaintext in the existing config
+file. Each list accepts up to 100 rules, with spoken phrases capped at 128
+canonical normalized characters to keep matching latency predictable. Spoken
+phrases must contain at least one letter or number.
 
 ## Privacy and Offline Operation
 

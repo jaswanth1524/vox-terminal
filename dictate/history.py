@@ -19,11 +19,10 @@ class TranscriptHistory:
         self._lock = threading.Lock()
 
     def add(self, text: str, *, created_at: datetime | None = None) -> None:
-        cleaned = text.strip()
-        if not cleaned or self.max_size == 0:
+        if not text or self.max_size == 0:
             return
         entry = HistoryEntry(
-            text=cleaned,
+            text=text,
             created_at=created_at or datetime.now().astimezone(),
         )
         with self._lock:
@@ -44,5 +43,11 @@ class TranscriptHistory:
         lines: list[str] = []
         for index, entry in enumerate(entries, start=1):
             timestamp = entry.created_at.strftime("%H:%M:%S")
-            lines.append(f"{index}. [{timestamp}] {entry.text}")
+            rendered_text = (
+                entry.text.replace("\\", "\\\\")
+                .replace("\r", "\\r")
+                .replace("\n", "\\n")
+                .replace("\t", "\\t")
+            )
+            lines.append(f"{index}. [{timestamp}] {rendered_text}")
         return "\n".join(lines)
