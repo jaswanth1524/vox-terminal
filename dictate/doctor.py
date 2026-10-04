@@ -57,8 +57,6 @@ def print_permission_instructions() -> None:
 
 def main() -> int:
     print(f"Python: {sys.executable}")
-    print(f"pbcopy: {shutil.which('pbcopy') or 'missing'}")
-    print(f"pbpaste: {shutil.which('pbpaste') or 'missing'}")
     print(f"afplay: {shutil.which('afplay') or 'missing'}")
 
     checks = [check_microphone(), check_accessibility()]

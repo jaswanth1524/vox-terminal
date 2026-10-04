@@ -1,8 +1,20 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
-from dictate.injector import ClipboardInjector, KeystrokeInjector, build_injector
+from dictate.injector import (
+    ClipboardInjector,
+    InjectionError,
+    KeystrokeInjector,
+    PasteboardSnapshot,
+    build_injector,
+    utf16_chunks,
+    utf16_length,
+)
+
+TEXT_TYPE = "public.utf8-plain-text"
+IMAGE_TYPE = "public.png"
 
 
 class FakeTimer:
@@ -22,25 +34,63 @@ class FakeTimer:
             self.callback()
 
 
+class FakePasteboard:
+    def __init__(self, items: PasteboardSnapshot) -> None:
+        self.items = items
+        self.changes = 0
+        self.transient_writes: list[bool] = []
+        self.fail_restore = False
+
+    def change_count(self) -> int:
+        return self.changes
+
+    def snapshot(self) -> PasteboardSnapshot:
+        return tuple(dict(item) for item in self.items)
+
+    def restore(self, snapshot: PasteboardSnapshot) -> None:
+        if self.fail_restore:
+            raise RuntimeError("restore failed")
+        self.items = snapshot
+        self.changes += 1
+
+    def write_text(self, text: str, *, transient: bool) -> int:
+        self.items = ({TEXT_TYPE: text},)
+        self.transient_writes.append(transient)
+        self.changes += 1
+        return self.changes
+
+    def user_copies(self, text: str) -> None:
+        self.items = ({TEXT_TYPE: text},)
+        self.changes += 1
+
+
 class MemoryClipboardInjector(ClipboardInjector):
-    def __init__(self) -> None:
-        self.clipboard = "original"
+    def __init__(
+        self,
+        items: PasteboardSnapshot = ({TEXT_TYPE: "original"},),
+        *,
+        restore_clipboard: bool = True,
+        trusted: bool = True,
+    ) -> None:
+        self.board = FakePasteboard(items)
         self.pastes = 0
+        self.fail_paste = False
         self.timers: list[FakeTimer] = []
-        super().__init__(timer_factory=self._timer)
+        super().__init__(
+            restore_clipboard=restore_clipboard,
+            timer_factory=self._timer,
+            pasteboard_factory=lambda: self.board,
+            trust_check=lambda: trusted,
+        )
 
     def _timer(self, delay: float, callback: object) -> FakeTimer:
         timer = FakeTimer(delay, callback)
         self.timers.append(timer)
         return timer
 
-    def _read_clipboard_text(self) -> str:
-        return self.clipboard
-
-    def _write_clipboard_text(self, text: str) -> None:
-        self.clipboard = text
-
     def _paste(self) -> None:
+        if self.fail_paste:
+            raise RuntimeError("paste failed")
         self.pastes += 1
 
 
@@ -50,19 +100,28 @@ class InjectorTests(unittest.TestCase):
 
         injector.inject("transcript")
 
-        self.assertEqual(injector.clipboard, "transcript")
+        self.assertEqual(injector.board.items, ({TEXT_TYPE: "transcript"},))
         self.assertEqual(injector.pastes, 1)
         injector.timers[-1].fire()
-        self.assertEqual(injector.clipboard, "original")
+        self.assertEqual(injector.board.items, ({TEXT_TYPE: "original"},))
+
+    def test_restore_preserves_non_text_clipboard_items(self) -> None:
+        image = {IMAGE_TYPE: b"\x89PNG"}
+        injector = MemoryClipboardInjector(items=(image,))
+
+        injector.inject("transcript")
+        injector.timers[-1].fire()
+
+        self.assertEqual(injector.board.items, (image,))
 
     def test_restore_does_not_overwrite_new_user_clipboard(self) -> None:
         injector = MemoryClipboardInjector()
         injector.inject("transcript")
-        injector.clipboard = "user copied this"
+        injector.board.user_copies("transcript")
 
         injector.timers[-1].fire()
 
-        self.assertEqual(injector.clipboard, "user copied this")
+        self.assertEqual(injector.board.items, ({TEXT_TYPE: "transcript"},))
 
     def test_consecutive_injections_preserve_original_clipboard(self) -> None:
         injector = MemoryClipboardInjector()
@@ -71,18 +130,101 @@ class InjectorTests(unittest.TestCase):
 
         injector.timers[-1].fire()
 
-        self.assertEqual(injector.clipboard, "original")
+        self.assertEqual(injector.board.items, ({TEXT_TYPE: "original"},))
+
+    def test_transcript_is_marked_transient_only_when_restoring(self) -> None:
+        restoring = MemoryClipboardInjector()
+        keeping = MemoryClipboardInjector(restore_clipboard=False)
+
+        restoring.inject("transcript")
+        keeping.inject("transcript")
+
+        self.assertEqual(restoring.board.transient_writes, [True])
+        self.assertEqual(keeping.board.transient_writes, [False])
+        self.assertEqual(keeping.timers, [])
+
+    def test_failed_paste_restores_clipboard_and_raises(self) -> None:
+        injector = MemoryClipboardInjector()
+        injector.fail_paste = True
+
+        with self.assertRaisesRegex(InjectionError, "paste failed"):
+            injector.inject("transcript")
+
+        self.assertEqual(injector.board.items, ({TEXT_TYPE: "original"},))
+
+    def test_failed_rollback_keeps_original_paste_error(self) -> None:
+        injector = MemoryClipboardInjector()
+        injector.fail_paste = True
+        injector.board.fail_restore = True
+
+        with (
+            self.assertLogs(level="ERROR"),
+            self.assertRaisesRegex(InjectionError, "paste failed"),
+        ):
+            injector.inject("transcript")
+
+    def test_untrusted_process_does_not_touch_clipboard(self) -> None:
+        injector = MemoryClipboardInjector(trusted=False)
+
+        with self.assertRaisesRegex(InjectionError, "Accessibility"):
+            injector.inject("transcript")
+
+        self.assertEqual(injector.board.changes, 0)
+        self.assertEqual(injector.pastes, 0)
+
+    def test_empty_text_is_ignored(self) -> None:
+        injector = MemoryClipboardInjector()
+
+        injector.inject("")
+
+        self.assertEqual(injector.board.changes, 0)
+
     def test_builds_clipboard_injector_by_default(self) -> None:
         injector = build_injector(paste_mode="clipboard", restore_clipboard=True)
         self.assertIsInstance(injector, ClipboardInjector)
 
-    def test_builds_keystroke_injector_fallback(self) -> None:
+    def test_builds_keystroke_injector_for_keystroke_mode(self) -> None:
         injector = build_injector(paste_mode="keystroke", restore_clipboard=True)
         self.assertIsInstance(injector, KeystrokeInjector)
 
     def test_rejects_unknown_mode(self) -> None:
         with self.assertRaises(ValueError):
             build_injector(paste_mode="invalid", restore_clipboard=True)
+
+
+class KeystrokeInjectorTests(unittest.TestCase):
+    def test_utf16_length_counts_surrogate_pairs(self) -> None:
+        self.assertEqual(utf16_length("a"), 1)
+        self.assertEqual(utf16_length("é"), 1)
+        self.assertEqual(utf16_length("😀"), 2)
+
+    def test_chunks_respect_limit_without_splitting_surrogates(self) -> None:
+        text = "a" * 19 + "😀" + "b"
+
+        chunks = list(utf16_chunks(text, limit=20))
+
+        self.assertEqual(chunks, ["a" * 19, "😀b"])
+        self.assertEqual("".join(chunks), text)
+
+    def test_types_text_in_event_sized_chunks(self) -> None:
+        injector = KeystrokeInjector(key_delay_seconds=0, trust_check=lambda: True)
+        typed: list[str] = []
+
+        with mock.patch.object(KeystrokeInjector, "_type_chunk", side_effect=typed.append):
+            injector.inject("x" * 45)
+
+        self.assertEqual(typed, ["x" * 20, "x" * 20, "x" * 5])
+
+    def test_untrusted_process_types_nothing(self) -> None:
+        injector = KeystrokeInjector(key_delay_seconds=0, trust_check=lambda: False)
+
+        with (
+            mock.patch.object(KeystrokeInjector, "_type_chunk") as type_chunk,
+            self.assertRaisesRegex(InjectionError, "Accessibility"),
+        ):
+            injector.inject("hello")
+
+        type_chunk.assert_not_called()
 
 
 if __name__ == "__main__":
