@@ -5,7 +5,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from dictate.config import AppConfig, PhraseRule
-from dictate.settings import _SettingsActions, format_phrase_rules, parse_phrase_rules
+from dictate.settings import (
+    _SettingsActions,
+    ensure_edit_menu,
+    format_phrase_rules,
+    parse_phrase_rules,
+)
 
 
 class PhraseRuleSettingsTests(unittest.TestCase):
@@ -152,6 +157,58 @@ class SettingsActionsTests(unittest.TestCase):
         self.assertTrue(dialog.accepted)
         self.assertEqual(dialog.updated_config, updated)
         app.stopModalWithCode_.assert_called_once_with(1)
+
+    def test_close_button_ends_modal_session(self) -> None:
+        actions = _SettingsActions.alloc().init()
+        app = Mock()
+        app.modalWindow.return_value = object()
+
+        with patch("dictate.settings.NSApp", app):
+            _SettingsActions.windowWillClose_(actions, None)
+
+        app.stopModalWithCode_.assert_called_once_with(0)
+
+    def test_close_outside_modal_session_is_ignored(self) -> None:
+        actions = _SettingsActions.alloc().init()
+        app = Mock()
+        app.modalWindow.return_value = None
+
+        with patch("dictate.settings.NSApp", app):
+            _SettingsActions.windowWillClose_(actions, None)
+
+        app.stopModalWithCode_.assert_not_called()
+
+
+class FakeMenuApp:
+    def __init__(self) -> None:
+        self.menu = None
+
+    def mainMenu(self) -> object:  # noqa: N802 - mirrors AppKit
+        return self.menu
+
+    def setMainMenu_(self, menu: object) -> None:  # noqa: N802 - mirrors AppKit
+        self.menu = menu
+
+
+class EditMenuTests(unittest.TestCase):
+    def test_adds_clipboard_shortcuts_once(self) -> None:
+        app = FakeMenuApp()
+
+        ensure_edit_menu(app)
+        ensure_edit_menu(app)
+
+        titles = [str(item.title()) for item in app.menu.itemArray()]
+        self.assertEqual(titles.count("Edit"), 1)
+        edit = app.menu.itemWithTitle_("Edit").submenu()
+        shortcuts = {
+            str(item.action()): str(item.keyEquivalent())
+            for item in edit.itemArray()
+            if item.action() is not None
+        }
+        self.assertEqual(shortcuts["copy:"], "c")
+        self.assertEqual(shortcuts["paste:"], "v")
+        self.assertEqual(shortcuts["selectAll:"], "a")
+        self.assertEqual(shortcuts["undo:"], "z")
 
 
 if __name__ == "__main__":

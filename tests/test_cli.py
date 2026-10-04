@@ -84,6 +84,40 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result, 0)
         provision.assert_called_once_with("whisper", "example/model", "en")
 
+    @mock.patch("dictate.logging_config.configure_logging")
+    @mock.patch("dictate.performance_audit.main", return_value=0)
+    def test_installed_app_audit_measures_its_own_bundle(
+        self,
+        audit_main: mock.Mock,
+        _configure_logging: mock.Mock,
+    ) -> None:
+        executable = "/Applications/Vox Terminal.app/Contents/MacOS/Vox Terminal"
+        with (
+            mock.patch.object(sys, "argv", ["vox-terminal", "--performance-audit"]),
+            mock.patch.object(sys, "executable", executable),
+            mock.patch.object(sys, "frozen", True, create=True),
+        ):
+            result = main()
+
+        self.assertEqual(result, 0)
+        arguments = audit_main.call_args.args[0]
+        self.assertEqual(
+            arguments[arguments.index("--app-path") + 1],
+            "/Applications/Vox Terminal.app",
+        )
+
+    @mock.patch("dictate.logging_config.configure_logging")
+    @mock.patch("dictate.performance_audit.main", return_value=0)
+    def test_source_audit_keeps_repository_default(
+        self,
+        audit_main: mock.Mock,
+        _configure_logging: mock.Mock,
+    ) -> None:
+        with mock.patch.object(sys, "argv", ["vox-terminal", "--performance-audit"]):
+            main()
+
+        self.assertNotIn("--app-path", audit_main.call_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main()

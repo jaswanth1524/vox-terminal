@@ -5,17 +5,30 @@ import sys
 from pathlib import Path
 
 
-def permission_target_description(
+def running_app_bundle(
     *,
     executable: str | None = None,
     frozen: bool | None = None,
-) -> str:
+) -> Path | None:
+    """Return the enclosing ``.app`` when running from the packaged bundle."""
+
     executable_path = Path(executable or sys.executable)
     is_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
     if is_frozen and len(executable_path.parents) >= 3:
         app_path = executable_path.parents[2]
         if app_path.suffix == ".app":
-            return str(app_path)
+            return app_path
+    return None
+
+
+def permission_target_description(
+    *,
+    executable: str | None = None,
+    frozen: bool | None = None,
+) -> str:
+    app_path = running_app_bundle(executable=executable, frozen=frozen)
+    if app_path is not None:
+        return str(app_path)
     return "the launching terminal app and virtual-environment Python"
 
 

@@ -5,8 +5,10 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 import tomllib
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,8 @@ CONFIG_PATH = DEFAULT_PATHS.config
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 DEFAULT_PARAKEET_BEAM_SIZE = 2
+# Bump when a key is renamed or reinterpreted, and register a step in _MIGRATIONS.
+CONFIG_VERSION = 1
 MAX_PHRASE_RULES = 100
 # Bound matcher construction and per-transcript work using the canonical rule key.
 MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH = 128
@@ -159,6 +163,7 @@ def load_config(path: Path = CONFIG_PATH, *, strict: bool = True) -> AppConfig:
     with path.open("rb") as config_file:
         raw = tomllib.load(config_file)
 
+    raw = _migrate(raw, path)
     unknown = _unknown_keys(raw)
     if unknown:
         joined = ", ".join(unknown)
@@ -182,7 +187,87 @@ def load_config(path: Path = CONFIG_PATH, *, strict: bool = True) -> AppConfig:
     return config
 
 
+# Each step upgrades a raw table from version N to N + 1.
+_MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+
+
+def _migrate(raw: dict[str, Any], path: Path) -> dict[str, Any]:
+    version = raw.pop("config_version", 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError(f"{path}: config_version must be a positive integer")
+    if version > CONFIG_VERSION:
+        logging.warning(
+            "%s was written by a newer Vox Terminal (config_version %d); "
+            "unrecognized settings are ignored.",
+            path,
+            version,
+        )
+        return raw
+    while version < CONFIG_VERSION:
+        raw = _MIGRATIONS[version](raw)
+        version += 1
+    return raw
+
+
+def recover_config(path: Path = CONFIG_PATH) -> tuple[AppConfig, str | None]:
+    """Load leniently; on failure set the file aside and fall back to defaults.
+
+    Returns the config plus a user-facing message when recovery happened, so a
+    menu-bar app can explain why its settings were reset instead of exiting.
+    """
+
+    try:
+        return load_config(path, strict=False), None
+    except Exception as exc:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup_path = path.with_name(f"{path.name}.bad-{stamp}")
+        try:
+            os.replace(path, backup_path)
+        except OSError as move_error:
+            logging.error("Could not set aside invalid config %s: %s", path, move_error)
+            return AppConfig(), (
+                f"Settings could not be loaded ({exc}). Defaults are in use; fix or "
+                f"remove {path}."
+            )
+        logging.error("Invalid config moved to %s: %s", backup_path, exc)
+        return AppConfig(), (
+            f"Settings could not be loaded ({exc}). Defaults are in use, and the "
+            f"previous file was saved as {backup_path}."
+        )
+
+
+_FIELD_TYPES: dict[str, tuple[type, ...]] = {
+    "bool": (bool,),
+    "int": (int,),
+    "float": (int, float),
+    "str": (str,),
+    "str | None": (str, type(None)),
+}
+
+
+def _validate_field_types(config: AppConfig, path: Path) -> None:
+    for config_field in fields(AppConfig):
+        expected = _FIELD_TYPES.get(str(config_field.type))
+        if expected is None:
+            continue
+        value = getattr(config, config_field.name)
+        # bool is an int subclass; reject it for numeric settings.
+        if isinstance(value, bool) and bool not in expected:
+            valid = False
+        else:
+            valid = isinstance(value, expected)
+        if not valid:
+            names = " or ".join(
+                "none" if kind is type(None) else kind.__name__ for kind in expected
+            )
+            raise ValueError(
+                f"{path}: {config_field.name} must be {names}, "
+                f"not {type(value).__name__}"
+            )
+
+
 def validate_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
+    _validate_field_types(config, path)
     if config.engine not in {"whisper", "parakeet"}:
         raise ValueError(f"{path}: engine must be 'whisper' or 'parakeet'")
     if config.hotkey != "right_option":
@@ -249,7 +334,7 @@ def as_toml(config: AppConfig | None = None) -> str:
         "vad_min_speech_seconds": config.vad_min_speech_seconds,
         "vad_poll_seconds": config.vad_poll_seconds,
     }
-    lines = []
+    lines = [f"config_version = {CONFIG_VERSION}"]
     for key, value in values.items():
         if value is None:
             continue
@@ -307,7 +392,7 @@ def save_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
 
 
 def _unknown_keys(raw: dict[str, Any]) -> list[str]:
-    allowed = {field.name for field in fields(AppConfig)}
+    allowed = {field.name for field in fields(AppConfig)} | {"config_version"}
     return sorted(set(raw) - allowed)
 
 

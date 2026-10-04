@@ -13,6 +13,8 @@ from .doctor import check_accessibility, check_microphone
 from .paths import DEFAULT_PATHS
 from .settings import SettingsDialog
 
+QUIT_CLEANUP_TIMEOUT_SECONDS = 3.0
+
 STATUS_TITLES = {
     "loading": "⏳",
     "checking_model": "⏳",
@@ -95,9 +97,16 @@ class DictateMenuBar(rumps.App):
     def run(self, **options: object) -> None:
         if hasattr(self.service, "set_status_callback"):
             self.service.set_status_callback(self.set_status)
+        warning = getattr(self.service, "config_warning", None)
+        if warning:
+            # Deferred until the event loop runs so the alert has an owner.
+            AppHelper.callAfter(self._show_config_warning, warning)
         worker = threading.Thread(target=self._start_service, daemon=True)
         worker.start()
         super().run(**options)
+
+    def _show_config_warning(self, message: str) -> None:
+        rumps.alert(title="Vox Terminal Settings Were Reset", message=message)
 
     def _start_service(self) -> None:
         if not hasattr(self.service, "start"):
@@ -189,6 +198,11 @@ class DictateMenuBar(rumps.App):
 
     def _apply_settings(self, config: object) -> None:
         try:
+            check = getattr(self.service, "model_available_for", None)
+            if check is not None and not check(config):
+                # Ask on the main thread; the current settings keep running meanwhile.
+                AppHelper.callAfter(self._confirm_model_download, config)
+                return
             ok = self.service.apply_config(config)
         except Exception as exc:
             # This method runs on a worker. Report through the status callback so
@@ -196,6 +210,34 @@ class DictateMenuBar(rumps.App):
             self._record_runtime_error("Could not save settings", exc)
             return
         if not ok and getattr(self.service, "status", "error") != "model_missing":
+            self.set_status("error")
+
+    def _confirm_model_download(self, config: object) -> None:
+        engine = str(getattr(config, "engine", "speech"))
+        size = "about 2.3 GB" if engine == "parakeet" else "about 1.5 GB"
+        response = rumps.alert(
+            title="Download Speech Model?",
+            message=(
+                f"The {engine.title()} model is not installed. Download it once now "
+                f"({size})? Your current settings stay active until it finishes."
+            ),
+            ok="Download Model",
+            cancel="Keep Current Settings",
+        )
+        if response == 1:
+            threading.Thread(
+                target=self._download_and_apply,
+                args=(config,),
+                daemon=True,
+            ).start()
+
+    def _download_and_apply(self, config: object) -> None:
+        try:
+            ok = self.service.download_and_apply(config)
+        except Exception as exc:
+            self._record_runtime_error("Could not set up the speech model", exc)
+            return
+        if not ok and getattr(self.service, "status", "error") not in {"stopped", "idle"}:
             self.set_status("error")
 
     def _show_diagnostics(self, _sender: rumps.MenuItem) -> None:
@@ -308,12 +350,23 @@ class DictateMenuBar(rumps.App):
 
     def _quit(self, _sender: rumps.MenuItem) -> None:
         if hasattr(self.service, "stop"):
-            try:
-                self.service.stop()
-            except Exception as exc:
-                # Quitting must still succeed if native audio/model cleanup fails.
-                logging.exception("Cleanup during quit failed: %s", exc)
+            # Cleanup can wait on inference or a model load; never freeze the UI on it.
+            worker = threading.Thread(target=self._stop_service_quietly, daemon=True)
+            worker.start()
+            worker.join(QUIT_CLEANUP_TIMEOUT_SECONDS)
+            if worker.is_alive():
+                logging.warning(
+                    "Cleanup still running after %.0fs; quitting anyway.",
+                    QUIT_CLEANUP_TIMEOUT_SECONDS,
+                )
         rumps.quit_application()
+
+    def _stop_service_quietly(self) -> None:
+        try:
+            self.service.stop()
+        except Exception as exc:
+            # Quitting must still succeed if native audio/model cleanup fails.
+            logging.exception("Cleanup during quit failed: %s", exc)
 
     def _record_runtime_error(self, context: str, exception: Exception) -> None:
         message = f"{context}: {exception}"

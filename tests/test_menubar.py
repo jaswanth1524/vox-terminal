@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -30,7 +32,66 @@ class MenuHarness:
         DictateMenuBar._record_runtime_error(self, context, exception)  # type: ignore[arg-type]
 
 
+class SwitchingService:
+    def __init__(self, available: bool) -> None:
+        self.available = available
+        self.status = "idle"
+        self.applied: list[object] = []
+
+    def model_available_for(self, _config: object) -> bool:
+        return self.available
+
+    def apply_config(self, config: object) -> bool:
+        self.applied.append(config)
+        return True
+
+
 class MenuBarTests(unittest.TestCase):
+    @mock.patch("dictate.menubar.AppHelper.callAfter")
+    def test_uncached_engine_prompts_before_applying(self, call_after: mock.Mock) -> None:
+        menu = MenuHarness()
+        menu.service = SwitchingService(available=False)  # type: ignore[assignment]
+        menu._confirm_model_download = object()  # type: ignore[attr-defined]
+        config = object()
+
+        DictateMenuBar._apply_settings(menu, config)  # type: ignore[arg-type]
+
+        call_after.assert_called_once_with(menu._confirm_model_download, config)  # type: ignore[attr-defined]
+        self.assertEqual(menu.service.applied, [])  # type: ignore[attr-defined]
+
+    @mock.patch("dictate.menubar.AppHelper.callAfter")
+    def test_cached_engine_applies_directly(self, call_after: mock.Mock) -> None:
+        menu = MenuHarness()
+        menu.service = SwitchingService(available=True)  # type: ignore[assignment]
+        config = object()
+
+        DictateMenuBar._apply_settings(menu, config)  # type: ignore[arg-type]
+
+        call_after.assert_not_called()
+        self.assertEqual(menu.service.applied, [config])  # type: ignore[attr-defined]
+
+    @mock.patch("dictate.menubar.rumps.quit_application")
+    @mock.patch("dictate.menubar.QUIT_CLEANUP_TIMEOUT_SECONDS", 0.05)
+    def test_quit_does_not_wait_for_hung_cleanup(self, quit_application: mock.Mock) -> None:
+        release = threading.Event()
+
+        class HungService:
+            def stop(self) -> None:
+                release.wait(5)
+
+        menu = MenuHarness()
+        menu.service = HungService()  # type: ignore[assignment]
+        menu._stop_service_quietly = lambda: DictateMenuBar._stop_service_quietly(menu)  # type: ignore[attr-defined]
+
+        started = time.monotonic()
+        with self.assertLogs(level="WARNING"):
+            DictateMenuBar._quit(menu, None)  # type: ignore[arg-type]
+        elapsed = time.monotonic() - started
+        release.set()
+
+        self.assertLess(elapsed, 1.0)
+        quit_application.assert_called_once()
+
     def test_uncached_model_selection_preserves_missing_status(self) -> None:
         menu = MenuHarness()
 

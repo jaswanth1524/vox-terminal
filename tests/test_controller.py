@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 from dictate.config import AppConfig, load_config
 from dictate.controller import AppController
-from dictate.model_manager import ModelState
+from dictate.model_manager import DownloadCancelledError, ModelState
 
 
 class FakeService:
@@ -64,7 +65,121 @@ class FakeModelManager:
         self.callback(ModelState.READY)
 
 
+class ManagersByEngine:
+    """Model-manager factory whose availability depends on the engine."""
+
+    def __init__(self, available: dict[str, bool]) -> None:
+        self.available = available
+        self.managers: list[FakeModelManager] = []
+
+    def __call__(
+        self, engine: str, _model: str, _language: str, callback: object
+    ) -> FakeModelManager:
+        manager = FakeModelManager(self.available[engine], callback)
+        self.managers.append(manager)
+        return manager
+
+
+class BlockingDownloadManager(FakeModelManager):
+    def __init__(self, callback: object) -> None:
+        super().__init__(False, callback)
+        self.downloading = threading.Event()
+        self.cancelled = threading.Event()
+
+    def download(self) -> None:
+        self.downloading.set()
+        if self.cancelled.wait(5):
+            raise DownloadCancelledError("cancelled")
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+
+
 class ControllerTests(unittest.TestCase):
+    def test_switching_to_uncached_engine_keeps_running_settings(self) -> None:
+        services: list[FakeService] = []
+        managers = ManagersByEngine({"parakeet": True, "whisper": False})
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.toml"
+            controller = AppController(
+                config_path=path,
+                service_factory=lambda config: services.append(FakeService(config)) or services[-1],
+                model_manager_factory=managers,
+            )
+            self.assertTrue(controller.start())
+
+            self.assertFalse(controller.apply_config(AppConfig(engine="whisper")))
+
+            self.assertFalse(path.exists())
+            self.assertEqual(controller.config.engine, "parakeet")
+            self.assertEqual(len(services), 1)
+            self.assertEqual(services[0].stops, 0)
+            self.assertEqual(controller.status, "idle")
+            self.assertIn("not downloaded", controller.last_error or "")
+            self.assertFalse(controller.model_available_for(AppConfig(engine="whisper")))
+
+    def test_download_and_apply_saves_only_after_model_arrives(self) -> None:
+        services: list[FakeService] = []
+        managers = ManagersByEngine({"parakeet": True, "whisper": False})
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.toml"
+            controller = AppController(
+                config_path=path,
+                service_factory=lambda config: services.append(FakeService(config)) or services[-1],
+                model_manager_factory=managers,
+            )
+            self.assertTrue(controller.start())
+
+            self.assertTrue(controller.download_and_apply(AppConfig(engine="whisper")))
+
+            self.assertEqual(load_config(path).engine, "whisper")
+            self.assertEqual(controller.config.engine, "whisper")
+            self.assertEqual(services[-1].config.engine, "whisper")
+            self.assertEqual(services[0].stops, 1)
+
+    def test_stop_cancels_download_without_waiting_for_it(self) -> None:
+        manager = BlockingDownloadManager(lambda _state: None)
+        services: list[FakeService] = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            controller = AppController(
+                config_path=Path(temp_dir) / "config.toml",
+                service_factory=lambda config: services.append(FakeService(config)) or services[-1],
+                model_manager_factory=lambda *_args: manager,
+            )
+            result: list[bool] = []
+            worker = threading.Thread(
+                target=lambda: result.append(controller.download_and_start())
+            )
+            worker.start()
+            self.assertTrue(manager.downloading.wait(2))
+
+            stopper = threading.Thread(target=controller.stop)
+            stopper.start()
+            stopper.join(2)
+            worker.join(2)
+
+        self.assertFalse(stopper.is_alive())
+        self.assertTrue(manager.cancelled.is_set())
+        self.assertEqual(result, [False])
+        self.assertEqual(services, [])
+        self.assertEqual(controller.status, "stopped")
+
+    def test_unreadable_config_falls_back_to_defaults_with_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.toml"
+            path.write_text('sounds = "loud"', encoding="utf-8")
+            with self.assertLogs(level="ERROR"):
+                controller = AppController(
+                    config_path=path,
+                    model_manager_factory=lambda *_args: FakeModelManager(
+                        False, lambda _state: None
+                    ),
+                )
+
+            self.assertEqual(controller.config, AppConfig())
+            self.assertIn("sounds must be bool", controller.config_warning or "")
+            self.assertEqual(len(list(Path(temp_dir).glob("config.toml.bad-*"))), 1)
+
     def test_missing_model_is_exposed_without_starting_service(self) -> None:
         services: list[FakeService] = []
 

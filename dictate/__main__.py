@@ -17,7 +17,7 @@ from .network import install_runtime_network_policy, is_provisioning_process
 install_runtime_network_policy()
 
 from .config import AppConfig, load_config  # noqa: E402
-from .doctor import permission_target_description  # noqa: E402
+from .doctor import permission_target_description, running_app_bundle  # noqa: E402
 from .engines import TranscriptionEngine, build_engine  # noqa: E402
 from .history import TranscriptHistory  # noqa: E402
 from .hotkey import HotkeyCallbacks, RightOptionHoldListener  # noqa: E402
@@ -132,8 +132,11 @@ def main() -> int:
         from .performance_audit import main as performance_main
 
         audit_args = ["--iterations", str(args.iterations)]
-        if args.app_path is not None:
-            audit_args.extend(["--app-path", str(args.app_path)])
+        # The audit's default is a repository-relative dist/ path, which does not
+        # exist when the installed app runs it.
+        app_path = args.app_path or running_app_bundle()
+        if app_path is not None:
+            audit_args.extend(["--app-path", str(app_path)])
         if args.json:
             audit_args.append("--json")
         return performance_main(audit_args)

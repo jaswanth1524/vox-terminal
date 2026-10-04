@@ -5,11 +5,13 @@ import unittest
 from pathlib import Path
 
 from dictate.config import (
+    CONFIG_VERSION,
     MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH,
     AppConfig,
     PhraseRule,
     as_toml_example,
     load_config,
+    recover_config,
     save_config,
 )
 
@@ -242,6 +244,81 @@ class ConfigTests(unittest.TestCase):
             save_config(AppConfig(), path)
 
             self.assertFalse(path.with_name("config.toml.bak").exists())
+
+    def test_repeated_saves_never_back_up_versioned_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            save_config(AppConfig(), path)
+            save_config(AppConfig(mode="toggle"), path)
+
+            self.assertIn(f"config_version = {CONFIG_VERSION}", path.read_text("utf-8"))
+            self.assertFalse(path.with_name("config.toml.bak").exists())
+            self.assertEqual(load_config(path).mode, "toggle")
+
+    def test_rejects_wrong_value_types(self) -> None:
+        cases = {
+            'sounds = "yes"': "sounds must be bool",
+            'history_size = "20"': "history_size must be int",
+            "parakeet_beam_size = 2.5": "parakeet_beam_size must be int",
+            "min_recording_ms = true": "min_recording_ms must be int",
+            "language = 3": "language must be str",
+        }
+        for text, message in cases.items():
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "config.toml"
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, message):
+                    load_config(path)
+
+    def test_float_settings_accept_integers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text("vad_silence_seconds = 2", encoding="utf-8")
+
+            self.assertEqual(load_config(path).vad_silence_seconds, 2)
+
+    def test_newer_config_version_loads_with_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                f'config_version = {CONFIG_VERSION + 1}\nmode = "toggle"\n',
+                encoding="utf-8",
+            )
+            with self.assertLogs(level="WARNING"):
+                config = load_config(path)
+
+        self.assertEqual(config.mode, "toggle")
+
+    def test_rejects_invalid_config_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text('config_version = "one"', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "config_version"):
+                load_config(path)
+
+    def test_recover_sets_aside_broken_file_and_uses_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text("mode = [unterminated", encoding="utf-8")
+            with self.assertLogs(level="ERROR"):
+                config, message = recover_config(path)
+
+            backups = list(Path(tmp).glob("config.toml.bad-*"))
+            self.assertEqual(config, AppConfig())
+            self.assertFalse(path.exists())
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text("utf-8"), "mode = [unterminated")
+            self.assertIn(str(backups[0]), message or "")
+
+    def test_recover_returns_valid_config_without_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text('mode = "toggle"', encoding="utf-8")
+
+            config, message = recover_config(path)
+
+        self.assertEqual(config.mode, "toggle")
+        self.assertIsNone(message)
 
     def test_example_includes_phase_2_controls(self) -> None:
         example = as_toml_example(AppConfig())

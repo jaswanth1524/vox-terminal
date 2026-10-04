@@ -8,6 +8,8 @@ from AppKit import (
     NSBackingStoreBuffered,
     NSButton,
     NSMakeRect,
+    NSMenu,
+    NSMenuItem,
     NSPopUpButton,
     NSScrollView,
     NSSwitchButton,
@@ -130,6 +132,49 @@ class _SettingsActions(NSObject):
     def cancel_(self, _sender: object) -> None:
         NSApp.stopModalWithCode_(0)
 
+    def windowWillClose_(self, _notification: object) -> None:
+        # The title-bar close button must end the modal session like Cancel,
+        # otherwise the app stays trapped in an invisible modal loop.
+        if NSApp.modalWindow() is not None:
+            NSApp.stopModalWithCode_(0)
+
+
+EDIT_MENU_ITEMS = (
+    ("Undo", "undo:", "z"),
+    ("Redo", "redo:", "Z"),
+    (None, None, None),
+    ("Cut", "cut:", "x"),
+    ("Copy", "copy:", "c"),
+    ("Paste", "paste:", "v"),
+    ("Select All", "selectAll:", "a"),
+)
+
+
+def ensure_edit_menu(app: object = None) -> None:
+    """Give the menu-bar app key equivalents so Cmd-C/V/X/A/Z work in text fields.
+
+    Accessory apps have no main menu, and AppKit routes these shortcuts through it.
+    """
+
+    app = app or NSApp
+    main_menu = app.mainMenu()
+    if main_menu is not None and main_menu.itemWithTitle_("Edit") is not None:
+        return
+    if main_menu is None:
+        main_menu = NSMenu.alloc().initWithTitle_("Main")
+        # The first item is always treated as the application menu.
+        main_menu.addItem_(NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("", None, ""))
+        app.setMainMenu_(main_menu)
+    edit_menu = NSMenu.alloc().initWithTitle_("Edit")
+    for title, action, key in EDIT_MENU_ITEMS:
+        if title is None:
+            edit_menu.addItem_(NSMenuItem.separatorItem())
+        else:
+            edit_menu.addItemWithTitle_action_keyEquivalent_(title, action, key)
+    edit_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Edit", None, "")
+    edit_item.setSubmenu_(edit_menu)
+    main_menu.addItem_(edit_item)
+
 
 class SettingsDialog:
     """Small native preferences window for frequently changed settings."""
@@ -241,7 +286,9 @@ class SettingsDialog:
         content.addSubview_(macro_scroll)
 
         self.actions = _SettingsActions.alloc().initWithDialog_(self)
+        self.window.setDelegate_(self.actions)
         cancel = self._button("Cancel", 432, 22, "cancel:")
+        cancel.setKeyEquivalent_("\x1b")
         save = self._button("Save & Restart", 512, 22, "save:", width=88)
         save.setKeyEquivalent_("\r")
         content.addSubview_(cancel)
@@ -271,6 +318,11 @@ class SettingsDialog:
         return button
 
     def run(self) -> AppConfig | None:
+        ensure_edit_menu()
+        # A menu-bar app is never frontmost on its own; without this the window
+        # can open behind the app the user was working in.
+        NSApp.activateIgnoringOtherApps_(True)
+        self.window.makeKeyAndOrderFront_(None)
         NSApp.runModalForWindow_(self.window)
         self.window.orderOut_(None)
         if not self.accepted:
