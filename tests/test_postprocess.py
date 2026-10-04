@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
+
 from dictate.config import PhraseRule
-from dictate.postprocess import TranscriptPostprocessor, clean_transcript
+from dictate.postprocess import TranscriptPostprocessor, clean_transcript, voiced_seconds
 
 
 class PostprocessTests(unittest.TestCase):
@@ -165,6 +167,39 @@ class TranscriptPostprocessorTests(unittest.TestCase):
         )
 
         self.assertEqual(processor.process("use c++ here"), "use long here")
+
+
+class SpeechAwareFilterTests(unittest.TestCase):
+    def test_spoken_thanks_survives_when_speech_detected(self) -> None:
+        self.assertEqual(clean_transcript("Thank you.", speech_detected=True), "Thank you.")
+        self.assertEqual(
+            TranscriptPostprocessor().process("Thanks.", speech_detected=True),
+            "Thanks.",
+        )
+
+    def test_hallucinations_dropped_without_speech(self) -> None:
+        self.assertEqual(clean_transcript("Thank you.", speech_detected=False), "")
+        self.assertEqual(clean_transcript("Thank you."), "")
+
+    def test_bare_punctuation_dropped_even_with_speech(self) -> None:
+        for text in ("", ".", "...", " . "):
+            with self.subTest(text=text):
+                self.assertEqual(clean_transcript(text, speech_detected=True), "")
+
+    def test_voiced_seconds_counts_sustained_loud_frames(self) -> None:
+        rate = 16_000
+        silence = np.zeros(rate, dtype=np.float32)
+        speech = (0.05 * np.sin(np.arange(rate // 2) * 0.3)).astype(np.float32)
+        click = np.full(320, 0.5, dtype=np.float32)
+
+        self.assertEqual(voiced_seconds(silence, rate), 0.0)
+        self.assertAlmostEqual(
+            voiced_seconds(np.concatenate([silence, speech, silence]), rate), 0.5, places=2
+        )
+        self.assertAlmostEqual(
+            voiced_seconds(np.concatenate([silence, click, silence]), rate), 0.02, places=3
+        )
+        self.assertEqual(voiced_seconds(np.zeros(10, dtype=np.float32), rate), 0.0)
 
 
 if __name__ == "__main__":

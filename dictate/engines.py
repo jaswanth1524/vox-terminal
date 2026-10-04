@@ -90,12 +90,15 @@ class ParakeetEngine:
         self._closed = False
         if self._backend is not None:
             return
-        self._backend = self.loader(self.model)
+        backend = self.loader(self.model)
         if self.quantization_bits is not None:
-            self.quantize_impl(self._backend, self.quantization_bits)
+            self.quantize_impl(backend, self.quantization_bits)
         # Compile the bounded shapes used by short dictation before reporting ready.
         for seconds in (2, 4, 8):
-            self._transcribe_array(np.zeros(16_000 * seconds, dtype=np.float32))
+            self._transcribe_with(backend, np.zeros(16_000 * seconds, dtype=np.float32))
+        # Publish only a fully quantized and warmed backend; a failure above leaves
+        # the engine unloaded so the next load() retries from scratch.
+        self._backend = backend
 
     def transcribe(self, audio: np.ndarray) -> str:
         if self._closed:
@@ -115,10 +118,14 @@ class ParakeetEngine:
             pass
 
     def _transcribe_array(self, audio: np.ndarray) -> str:
-        assert self._backend is not None
-        sample_rate = int(self._backend.preprocessor_config.sample_rate)
+        if self._backend is None:
+            raise ModelUnavailableError("Parakeet engine is not loaded.")
+        return self._transcribe_with(self._backend, audio)
+
+    def _transcribe_with(self, backend: Any, audio: np.ndarray) -> str:
+        sample_rate = int(backend.preprocessor_config.sample_rate)
         return self.transcribe_impl(
-            self._backend,
+            backend,
             _pad_to_bucket(audio, sample_rate),
             self.beam_size,
         )

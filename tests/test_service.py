@@ -32,7 +32,7 @@ class FakeRecorder:
         self.is_recording = False
         now = time.monotonic()
         return Recording(
-            audio=np.zeros(160, dtype=np.float32),
+            audio=np.zeros(int(self.duration * 16_000), dtype=np.float32),
             sample_rate=16_000,
             started_at=now - self.duration,
             stopped_at=now,
@@ -80,7 +80,7 @@ class LoudRecorder(FakeRecorder):
     def stop(self) -> Recording:
         recording = super().stop()
         return Recording(
-            audio=np.ones(160, dtype=np.float32),
+            audio=np.ones_like(recording.audio),
             sample_rate=recording.sample_rate,
             started_at=recording.started_at,
             stopped_at=recording.stopped_at,
@@ -116,10 +116,10 @@ class CountingInjector(FakeInjector):
             self.done.set()
 
 
-def _recording() -> Recording:
+def _recording(audio: np.ndarray | None = None) -> Recording:
     now = time.monotonic()
     return Recording(
-        audio=np.ones(160, dtype=np.float32),
+        audio=np.ones(160, dtype=np.float32) if audio is None else audio,
         sample_rate=16_000,
         started_at=now - 1,
         stopped_at=now,
@@ -349,6 +349,69 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNot(first_event, second_event)
         self.assertTrue(first_event.is_set())  # type: ignore[union-attr]
         self.assertFalse(second_event.is_set())  # type: ignore[union-attr]
+        service.stop()
+
+    def test_spoken_thank_you_is_pasted(self) -> None:
+        transcriber = FakeTranscriber()
+        transcriber.transcribe = lambda _audio: "Thank you."
+        injector = FakeInjector()
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=injector,
+        )
+        speech = (0.05 * np.sin(np.arange(16_000) * 0.3)).astype(np.float32)
+
+        service._transcribe_and_inject(_recording(speech))
+
+        self.assertEqual(injector.injected, ["Thank you."])
+
+    def test_thank_you_from_background_noise_is_dropped(self) -> None:
+        transcriber = FakeTranscriber()
+        transcriber.transcribe = lambda _audio: "Thank you."
+        injector = FakeInjector()
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=injector,
+        )
+        noise = np.full(16_000, 0.004, dtype=np.float32)
+
+        service._transcribe_and_inject(_recording(noise))
+
+        self.assertEqual(injector.injected, [])
+
+    def test_stalled_input_device_stops_toggle_recording(self) -> None:
+        class StalledRecorder(LoudRecorder):
+            def seconds_since_audio(self) -> float:
+                return 10.0
+
+        recorder = StalledRecorder(duration=0.0)
+        stopped = threading.Event()
+        original_stop = recorder.stop
+
+        def stop() -> Recording:
+            recording = original_stop()
+            stopped.set()
+            return recording
+
+        recorder.stop = stop  # type: ignore[method-assign]
+        service = DictateService(
+            AppConfig(mode="toggle", sounds=False, vad_poll_seconds=0.001),
+            recorder=recorder,  # type: ignore[arg-type]
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+            vad_auto_stop=FakeVadAutoStop(should_stop=False),  # type: ignore[arg-type]
+        )
+
+        with self.assertLogs(level="WARNING") as logs:
+            service._on_hotkey_press()
+            self.assertTrue(stopped.wait(2))
+            service._stop_vad_monitor()
+
+        self.assertIn("No audio from the input device", "\n".join(logs.output))
+        self.assertIn("microphone stopped", (service.last_error or "").lower())
+        self.assertEqual(service.status, "idle")
         service.stop()
 
     def test_start_cue_plays_before_microphone_opens(self) -> None:

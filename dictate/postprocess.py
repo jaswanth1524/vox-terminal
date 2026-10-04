@@ -5,8 +5,14 @@ import unicodedata
 from collections import deque
 from collections.abc import Iterable
 
+import numpy as np
+
 from .config import PhraseRule
 
+# Bare punctuation is never a real dictation, with or without speech.
+EMPTY_TRANSCRIPTS = {"", ".", "..."}
+# Phrases ASR models emit for silence or noise. They are only discarded when the
+# audio shows no sustained speech, so saying "Thank you." still pastes it.
 KNOWN_SILENCE_HALLUCINATIONS = {
     "",
     ".",
@@ -38,11 +44,35 @@ _COMMAND_TRAILING_PUNCTUATION = ".,!?"
 _LITERAL_PREFIX = re.compile(r"^(\S+)\s+(.+)$", re.DOTALL)
 
 
+# A voiced frame is this many times louder than the silence threshold.
+VOICED_FRAME_RMS_FACTOR = 5.0
+VOICED_FRAME_SECONDS = 0.02
+
+
+def voiced_seconds(
+    audio: np.ndarray,
+    sample_rate: int,
+    *,
+    silence_rms_threshold: float = 0.002,
+) -> float:
+    """Total duration of 20 ms frames clearly louder than background noise."""
+
+    frame = max(1, int(sample_rate * VOICED_FRAME_SECONDS))
+    usable = (audio.size // frame) * frame
+    if usable == 0 or sample_rate <= 0:
+        return 0.0
+    frames = audio[:usable].reshape(-1, frame).astype(np.float64, copy=False)
+    frame_rms = np.sqrt(np.mean(np.square(frames), axis=1))
+    voiced = int(np.count_nonzero(frame_rms > silence_rms_threshold * VOICED_FRAME_RMS_FACTOR))
+    return voiced * frame / sample_rate
+
+
 def clean_transcript(
     transcript: str | None,
     *,
     rms: float | None = None,
     silence_rms_threshold: float = 0.002,
+    speech_detected: bool | None = None,
 ) -> str:
     if rms is not None and rms <= silence_rms_threshold:
         return ""
@@ -50,6 +80,10 @@ def clean_transcript(
         return ""
 
     cleaned = transcript.strip().rstrip("\r\n")
+    if speech_detected:
+        if _normalize_hallucination(cleaned) in EMPTY_TRANSCRIPTS:
+            return ""
+        return cleaned
     if _is_known_silence_hallucination(cleaned):
         return ""
     return cleaned
@@ -82,11 +116,13 @@ class TranscriptPostprocessor:
         *,
         rms: float | None = None,
         silence_rms_threshold: float = 0.002,
+        speech_detected: bool | None = None,
     ) -> str:
         cleaned = clean_transcript(
             transcript,
             rms=rms,
             silence_rms_threshold=silence_rms_threshold,
+            speech_detected=speech_detected,
         )
         if not cleaned:
             return ""
@@ -105,10 +141,13 @@ class TranscriptPostprocessor:
         return _apply_replacements(cleaned, self._replacement_trie)
 
 
-def _is_known_silence_hallucination(text: str) -> bool:
+def _normalize_hallucination(text: str) -> str:
     normalized = re.sub(r"\s+", " ", text.casefold()).strip()
-    normalized = normalized.strip('"“”')
-    return normalized in KNOWN_SILENCE_HALLUCINATIONS
+    return normalized.strip('"“”')
+
+
+def _is_known_silence_hallucination(text: str) -> bool:
+    return _normalize_hallucination(text) in KNOWN_SILENCE_HALLUCINATIONS
 
 
 def _normalize_command(text: str) -> str:

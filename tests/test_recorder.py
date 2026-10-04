@@ -43,6 +43,24 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(recorder.read_new_audio().size, 0)
         self.assertEqual(recorder.snapshot().audio.size, 0)
 
+    def test_duration_comes_from_captured_samples_not_wall_time(self) -> None:
+        recorder = Recorder(sample_rate=10, max_seconds=2)
+        recorder._started_at = time.monotonic() - 30
+        recorder._callback(np.zeros((5, 1), dtype=np.float32), 5, None, sd.CallbackFlags())
+
+        recording = recorder.stop()
+
+        self.assertAlmostEqual(recording.duration_seconds, 0.5)
+        self.assertGreaterEqual(recording.wall_seconds, 30)
+
+    def test_seconds_since_audio_resets_on_each_callback(self) -> None:
+        recorder = Recorder(sample_rate=10, max_seconds=2)
+        recorder._last_audio_at = time.monotonic() - 5
+
+        self.assertGreaterEqual(recorder.seconds_since_audio(), 5)
+        recorder._callback(np.zeros((2, 1), dtype=np.float32), 2, None, sd.CallbackFlags())
+        self.assertLess(recorder.seconds_since_audio(), 1)
+
     def test_capture_storage_is_preallocated_and_capped(self) -> None:
         recorder = Recorder(sample_rate=10, max_seconds=1)
         buffer_id = id(recorder._buffer)

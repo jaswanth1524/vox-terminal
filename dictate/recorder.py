@@ -23,6 +23,14 @@ class Recording:
 
     @property
     def duration_seconds(self) -> float:
+        """Seconds of captured audio; a dead device yields zero, not wall time."""
+
+        if self.sample_rate <= 0:
+            return 0.0
+        return self.audio.size / self.sample_rate
+
+    @property
+    def wall_seconds(self) -> float:
         return max(0.0, self.stopped_at - self.started_at)
 
     @property
@@ -57,6 +65,7 @@ class Recorder:
         self._buffer = np.empty(self._max_samples, dtype=np.float32)
         self._sample_count = 0
         self._read_offset = 0
+        self._last_audio_at = 0.0
 
     @property
     def is_recording(self) -> bool:
@@ -70,6 +79,7 @@ class Recorder:
             self._sample_count = 0
             self._read_offset = 0
             self._started_at = time.monotonic()
+            self._last_audio_at = self._started_at
             try:
                 sd.query_devices(kind="input")
                 self._stream = sd.InputStream(
@@ -139,6 +149,13 @@ class Recorder:
             stopped_at=time.monotonic(),
         )
 
+    def seconds_since_audio(self) -> float:
+        """Time since the input callback last delivered samples (or since start)."""
+
+        with self._lock:
+            last = self._last_audio_at
+        return max(0.0, time.monotonic() - last)
+
     def read_new_audio(self) -> np.ndarray:
         """Return only samples captured since the previous read.
 
@@ -173,5 +190,6 @@ class Recorder:
             write_end = self._sample_count + write_count
             self._buffer[self._sample_count : write_end] = chunk[:write_count]
             self._sample_count = write_end
+            self._last_audio_at = time.monotonic()
             if write_count < chunk.size:
                 raise sd.CallbackStop

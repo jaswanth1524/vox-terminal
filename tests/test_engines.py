@@ -78,6 +78,32 @@ class EngineTests(unittest.TestCase):
 
         self.assertEqual(loads, ["local/parakeet", "local/parakeet"])
 
+    def test_failed_warmup_leaves_engine_unloaded_for_retry(self) -> None:
+        backend = SimpleNamespace(preprocessor_config=SimpleNamespace(sample_rate=16_000))
+        loads: list[str] = []
+        attempts = {"warm": 0}
+
+        def transcribe(_loaded: object, _audio: np.ndarray, _beam: int) -> str:
+            attempts["warm"] += 1
+            if attempts["warm"] == 1:
+                raise RuntimeError("metal compile failed")
+            return "text"
+
+        engine = ParakeetEngine(
+            model="local/parakeet",
+            loader=lambda model: loads.append(model) or backend,
+            transcribe_impl=transcribe,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "metal compile failed"):
+            engine.load()
+        self.assertIsNone(engine._backend)
+
+        engine.load()
+
+        self.assertIs(engine._backend, backend)
+        self.assertEqual(loads, ["local/parakeet", "local/parakeet"])
+
     def test_parakeet_refuses_to_reload_from_transcribe_after_close(self) -> None:
         backend = SimpleNamespace(preprocessor_config=SimpleNamespace(sample_rate=16_000))
         loads: list[str] = []

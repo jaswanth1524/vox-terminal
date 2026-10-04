@@ -24,13 +24,15 @@ from .hotkey import HotkeyCallbacks, RightOptionHoldListener  # noqa: E402
 from .injector import InjectionError, TextInjector, build_injector  # noqa: E402
 from .latency import LatencyHistory, LatencySample  # noqa: E402
 from .paths import DEFAULT_PATHS  # noqa: E402
-from .postprocess import TranscriptPostprocessor  # noqa: E402
+from .postprocess import TranscriptPostprocessor, voiced_seconds  # noqa: E402
 from .recorder import AudioCaptureError, Recorder, Recording  # noqa: E402
 from .transcriber import ModelUnavailableError  # noqa: E402
 from .vad import StreamingEnergyVad  # noqa: E402
 
 START_SOUND = "/System/Library/Sounds/Tink.aiff"
 STOP_SOUND = "/System/Library/Sounds/Pop.aiff"
+# A healthy input callback fires every ~10-30 ms; this long a gap means the device died.
+AUDIO_STALL_SECONDS = 2.0
 StatusCallback = Callable[[str], None]
 
 
@@ -526,6 +528,17 @@ class DictateService:
     ) -> None:
         logging.info("VAD auto-stop monitor started.")
         while not stop_event.wait(self.config.vad_poll_seconds):
+            if self._audio_input_stalled():
+                logging.warning(
+                    "No audio from the input device for %.0fs; stopping recording.",
+                    AUDIO_STALL_SECONDS,
+                )
+                self.last_error = (
+                    "The microphone stopped delivering audio. Reconnect it or choose "
+                    "another input device in macOS Sound settings."
+                )
+                self._finish_recording("audio input stopped", generation)
+                return
             with self._vad_lock:
                 if stop_event.is_set() or not self.recorder.is_recording:
                     return
@@ -545,6 +558,12 @@ class DictateService:
                 )
                 self._finish_recording("VAD auto-stop", generation)
                 return
+
+    def _audio_input_stalled(self) -> bool:
+        seconds_since_audio = getattr(self.recorder, "seconds_since_audio", None)
+        if seconds_since_audio is None:
+            return False
+        return seconds_since_audio() > AUDIO_STALL_SECONDS
 
     def _transcribe_and_inject(
         self,
@@ -585,10 +604,19 @@ class DictateService:
         inference_started_ns = time.perf_counter_ns()
         transcript = self.transcriber.transcribe(recording.audio)
         inference_finished_ns = time.perf_counter_ns()
+        speech_detected = (
+            voiced_seconds(
+                recording.audio,
+                recording.sample_rate,
+                silence_rms_threshold=self.config.silence_rms_threshold,
+            )
+            >= self.config.vad_min_speech_seconds
+        )
         cleaned = self.postprocessor.process(
             transcript,
             rms=recording.rms,
             silence_rms_threshold=self.config.silence_rms_threshold,
+            speech_detected=speech_detected,
         )
         if not cleaned:
             logging.info("No speech detected; nothing pasted.")
