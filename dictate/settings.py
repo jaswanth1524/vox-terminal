@@ -224,6 +224,7 @@ class SettingsForm:
     input_device: str
     sounds: bool
     keep_microphone_open: bool
+    live_preview: bool
     restore_clipboard: bool
     voice_commands_enabled: bool
     vocabulary: str
@@ -251,6 +252,7 @@ def config_from_form(config: AppConfig, form: SettingsForm) -> AppConfig:
         input_device=form.input_device,
         sounds=form.sounds,
         keep_microphone_open=form.keep_microphone_open,
+        live_preview=form.live_preview,
         restore_clipboard=form.restore_clipboard,
         custom_vocabulary=vocabulary,
         voice_commands_enabled=form.voice_commands_enabled,
@@ -415,8 +417,16 @@ class SettingsDialog:
         )
         content.addSubview_(self.keep_microphone_open)
         self.restore = self._checkbox(
-            "Restore text clipboard after pasting", 180, 440, config.restore_clipboard
+            "Restore clipboard after pasting", 180, 440, config.restore_clipboard, width=205
         )
+        self.live_preview = self._checkbox(
+            "Live preview (Parakeet)", 395, 440, config.live_preview, width=205
+        )
+        self.live_preview.setToolTip_(
+            "Shows an approximate transcript in a floating panel while you speak. "
+            "Uses extra GPU time during recording; the pasted text is unaffected."
+        )
+        content.addSubview_(self.live_preview)
         content.addSubview_(self.sounds)
         content.addSubview_(self.restore)
 
@@ -546,6 +556,7 @@ class SettingsDialog:
                 input_device=input_device_from_title(str(self.input_device.titleOfSelectedItem())),
                 sounds=bool(self.sounds.state()),
                 keep_microphone_open=bool(self.keep_microphone_open.state()),
+                live_preview=bool(self.live_preview.state()),
                 restore_clipboard=bool(self.restore.state()),
                 voice_commands_enabled=bool(self.voice_commands_enabled.state()),
                 vocabulary=str(self.vocabulary.string()),

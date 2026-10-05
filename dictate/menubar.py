@@ -11,6 +11,7 @@ from PyObjCTools import AppHelper
 from . import __version__, autostart
 from .doctor import check_input_device, permission_target_description
 from .history import HistoryEntry, preview
+from .hud import PreviewHud, level_bar
 from .paths import DEFAULT_PATHS
 from .permissions import PermissionReport, check_all, request
 from .settings import SettingsDialog
@@ -148,6 +149,8 @@ class DictateMenuBar(rumps.App):
             self.quit_item,
         ]
         self._progress_timer = rumps.Timer(self._refresh_progress, 1)
+        self._level_timer = rumps.Timer(self._refresh_level, 0.1)
+        self._hud: PreviewHud | None = None
         with suppress(Exception):
             autostart.migrate_legacy()
         self._refresh_login_item()
@@ -168,6 +171,9 @@ class DictateMenuBar(rumps.App):
         if history is not None:
             history.set_listener(lambda: AppHelper.callAfter(self._rebuild_recent))
         AppHelper.callAfter(self._rebuild_recent)
+        set_preview = getattr(self.service, "set_preview_callback", None)
+        if set_preview is not None:
+            set_preview(lambda text: AppHelper.callAfter(self._show_preview, text))
         worker = threading.Thread(target=self._start_service, daemon=True)
         worker.start()
         threading.Thread(target=self._check_permissions_on_launch, daemon=True).start()
@@ -206,6 +212,10 @@ class DictateMenuBar(rumps.App):
             self._progress_timer.start()
         else:
             self._progress_timer.stop()
+        if status == "recording":
+            self._level_timer.start()
+        else:
+            self._level_timer.stop()
         if status == "model_missing" and not self._model_prompt_shown:
             self._model_prompt_shown = True
             config = getattr(self.service, "config", None)
@@ -389,6 +399,27 @@ class DictateMenuBar(rumps.App):
         except Exception:  # noqa: BLE001 - UI boundary
             logging.debug("Could not read download progress.", exc_info=True)
             return None
+
+    def _refresh_level(self, _timer: rumps.Timer) -> None:
+        level = getattr(self.service, "input_level", None)
+        if level is None:
+            return
+        try:
+            self.title = STATUS_TITLES["recording"] + level_bar(level())
+        except Exception:  # noqa: BLE001 - UI boundary
+            logging.debug("Could not read input level.", exc_info=True)
+
+    def _show_preview(self, text: str | None) -> None:
+        try:
+            if text is None:
+                if self._hud is not None:
+                    self._hud.hide()
+                return
+            if self._hud is None:
+                self._hud = PreviewHud()
+            self._hud.show(text)
+        except Exception:
+            logging.exception("Could not update the live preview.")
 
     def _refresh_progress(self, _timer: rumps.Timer) -> None:
         with self._status_lock:

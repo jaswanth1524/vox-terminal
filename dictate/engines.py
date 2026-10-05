@@ -12,6 +12,14 @@ from .mel import install_parakeet_librosa_shim
 from .transcriber import ModelUnavailableError, Transcriber, configure_offline_mode
 
 
+class PreviewStream(Protocol):
+    """Incremental, approximate transcription used only for the live preview."""
+
+    def feed(self, audio: np.ndarray) -> str: ...
+
+    def close(self) -> None: ...
+
+
 class TranscriptionEngine(Protocol):
     name: str
 
@@ -106,6 +114,17 @@ class ParakeetEngine:
         self.load()
         return self._transcribe_array(audio)
 
+    def open_preview(self) -> PreviewStream:
+        """Start a streaming decode for the live preview.
+
+        Uses the original attention so the shared model is never rewired; the
+        final transcript still comes from a full pass over the recording.
+        """
+
+        if self._backend is None:
+            raise ModelUnavailableError("Parakeet engine is not loaded.")
+        return _ParakeetPreview(self._backend)
+
     def close(self) -> None:
         self._closed = True
         self._backend = None
@@ -164,3 +183,26 @@ def _cached_model_path(model: str) -> str:
 
     snapshot = resolve_cached_model(model)
     return str(snapshot) if snapshot is not None else model
+
+
+class _ParakeetPreview:
+    # Encoder frames of left/right attention context carried between chunks.
+    CONTEXT_SIZE = (256, 256)
+
+    def __init__(self, backend: Any) -> None:
+        self._stream: Any = backend.transcribe_stream(
+            context_size=self.CONTEXT_SIZE,
+            keep_original_attention=True,
+        )
+        self._stream.__enter__()  # a no-op with keep_original_attention=True
+
+    def feed(self, audio: np.ndarray) -> str:
+        import mlx.core as mx
+
+        self._stream.add_audio(mx.array(audio.astype(np.float32, copy=False)))
+        return str(self._stream.result.text).strip()
+
+    def close(self) -> None:
+        # __exit__ would restore attention (unchanged here) and clear MLX's
+        # global buffer cache mid-inference; dropping the stream is enough.
+        self._stream = None

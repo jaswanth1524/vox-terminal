@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from datetime import datetime
+from types import SimpleNamespace
 from unittest import mock
 
 from dictate.history import HistoryEntry
@@ -130,6 +131,35 @@ class MenuBarTests(unittest.TestCase):
 
         self.assertEqual(menu.statuses, ["error"])
         self.assertIn("load failed", menu._runtime_error or "")
+
+
+class LevelAndPreviewTests(unittest.TestCase):
+    def test_level_timer_shows_bar_after_recording_icon(self) -> None:
+        menu = SimpleNamespace(service=SimpleNamespace(input_level=lambda: 0.2), title="")
+
+        DictateMenuBar._refresh_level(menu, None)  # type: ignore[arg-type]
+
+        self.assertEqual(menu.title, "🔴█")
+
+    def test_preview_creates_hud_once_then_hides(self) -> None:
+        hud = mock.Mock()
+        menu = SimpleNamespace(_hud=None)
+        with mock.patch("dictate.menubar.PreviewHud", return_value=hud) as hud_type:
+            DictateMenuBar._show_preview(menu, "hello")  # type: ignore[arg-type]
+            DictateMenuBar._show_preview(menu, "hello there")  # type: ignore[arg-type]
+            DictateMenuBar._show_preview(menu, None)  # type: ignore[arg-type]
+
+        hud_type.assert_called_once_with()
+        self.assertEqual([c.args[0] for c in hud.show.call_args_list], ["hello", "hello there"])
+        hud.hide.assert_called_once_with()
+
+    def test_preview_failure_is_contained(self) -> None:
+        menu = SimpleNamespace(_hud=None)
+        with (
+            mock.patch("dictate.menubar.PreviewHud", side_effect=RuntimeError("no window server")),
+            self.assertLogs(level="ERROR"),
+        ):
+            DictateMenuBar._show_preview(menu, "hello")  # type: ignore[arg-type]
 
 
 class MenuHelperTests(unittest.TestCase):

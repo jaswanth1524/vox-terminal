@@ -58,6 +58,8 @@ class AppConfig:
     # Opt-in: keep the input stream open for a 0.3 s pre-roll so the first
     # syllable is never clipped. macOS shows the microphone indicator meanwhile.
     keep_microphone_open: bool = False
+    # Parakeet only: show an approximate transcript while recording.
+    live_preview: bool = False
     restore_clipboard: bool = True
     min_recording_ms: int = 300
     max_recording_seconds: int = 120

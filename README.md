@@ -223,6 +223,13 @@ re-scanned, so a newly connected headset is used after the next Settings save or
 restart (or automatically if the open stream stops delivering audio), and the
 start sound can be audible in the recording.
 
+While recording, the menu-bar icon shows a live input level after 🔴.
+`live_preview = true` (Parakeet only, off by default) shows an approximate
+transcript in a small floating panel while you speak. The pasted text still
+comes from a full pass over the recording, so it is unaffected. The preview uses
+extra GPU time while you speak, stops updating after 30 seconds, and can add up
+to about 0.2 seconds after release when a preview update is still running.
+
 ### Voice commands and replacements
 
 Voice commands match only a complete utterance, ignoring capitalization and

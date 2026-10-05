@@ -42,6 +42,11 @@ AUDIO_STALL_SECONDS = 2.0
 # In hybrid mode a press shorter than this latches recording on (tap); a longer
 # hold behaves like push-to-talk and stops on release.
 HYBRID_TAP_SECONDS = 0.3
+# Live preview cadence, and the audio length after which it stops updating:
+# each streaming step re-reads a growing context, so cost rises with length.
+PREVIEW_INTERVAL_SECONDS = 0.5
+PREVIEW_MAX_SECONDS = 30.0
+PreviewCallback = Callable[[str | None], None]
 StatusCallback = Callable[[str], None]
 
 
@@ -103,6 +108,9 @@ class DictateService:
         self._vad_lock = threading.Lock()
         self._vad_stop_event: threading.Event | None = None
         self._vad_thread: threading.Thread | None = None
+        self._preview_stop: threading.Event | None = None
+        self._preview_thread: threading.Thread | None = None
+        self._preview_callback: PreviewCallback | None = None
         self._sounds: dict[str, Any] = {}
         # What the last dictation inserted and where, for spacing and undo.
         self._last_insertion: Insertion | None = None
@@ -113,6 +121,15 @@ class DictateService:
     @property
     def status(self) -> str:
         return self._status
+
+    def set_preview_callback(self, callback: PreviewCallback | None) -> None:
+        """Receive live preview text while recording; None means hide it."""
+
+        self._preview_callback = callback
+
+    def input_level(self) -> float:
+        level = getattr(self.recorder, "level", None)
+        return float(level()) if level is not None else 0.0
 
     def set_status_callback(self, callback: StatusCallback | None) -> None:
         self._status_callback = callback
@@ -179,6 +196,7 @@ class DictateService:
         self._shutdown.set()
         self._cancel_max_timer()
         self._stop_vad_monitor()
+        self._join_preview(self._detach_preview())
         if self._listener is not None:
             try:
                 self._listener.stop()
@@ -373,7 +391,9 @@ class DictateService:
             finally:
                 self._cancel_max_timer()
                 vad_thread = self._detach_vad_monitor()
+                preview_thread = self._detach_preview()
         self._join_vad_monitor(vad_thread)
+        self._join_preview(preview_thread)
         self._press_started_at = None
         logging.info("Recording cancelled.")
         self._settle_status()
@@ -404,6 +424,7 @@ class DictateService:
             generation = self._recording_generation
             self._start_max_timer(generation)
             self._start_vad_monitor(generation)
+            self._start_preview()
             self._set_status(ServiceStatus.RECORDING)
 
         if self._queued_jobs or self._transcribing.locked():
@@ -428,8 +449,10 @@ class DictateService:
             finally:
                 self._cancel_max_timer()
                 vad_thread = self._detach_vad_monitor()
+                preview_thread = self._detach_preview()
         # Join outside the lock: the VAD thread may itself be waiting for it.
         self._join_vad_monitor(vad_thread)
+        self._join_preview(preview_thread)
         if recording is None:
             return
 
@@ -567,6 +590,73 @@ class DictateService:
                 )
                 self._finish_recording("VAD auto-stop", generation)
                 return
+
+    def _start_preview(self) -> None:
+        if not self.config.live_preview or not hasattr(self.transcriber, "open_preview"):
+            return
+        stop_event = threading.Event()
+        self._preview_stop = stop_event
+        self._preview_thread = threading.Thread(
+            target=self._preview_loop,
+            args=(stop_event,),
+            name="vox-preview",
+            daemon=True,
+        )
+        self._preview_thread.start()
+
+    def _detach_preview(self) -> threading.Thread | None:
+        if self._preview_stop is not None:
+            self._preview_stop.set()
+        thread = self._preview_thread
+        self._preview_stop = None
+        self._preview_thread = None
+        return thread
+
+    def _join_preview(self, thread: threading.Thread | None) -> None:
+        if thread is None:
+            return
+        if thread.is_alive() and threading.current_thread() is not thread:
+            thread.join(timeout=2.0)
+        self._emit_preview(None)
+
+    def _preview_loop(self, stop_event: threading.Event) -> None:
+        stream = None
+        offset = 0
+        limit = int(PREVIEW_MAX_SECONDS * getattr(self.recorder, "sample_rate", 16_000))
+        try:
+            while not stop_event.wait(PREVIEW_INTERVAL_SECONDS):
+                if offset >= limit:
+                    continue
+                chunk, end = self.recorder.audio_since(offset)
+                if chunk.size == 0:
+                    continue
+                # Never run MLX alongside a final transcription; retry next tick.
+                if not self._transcribing.acquire(blocking=False):
+                    continue
+                try:
+                    if stream is None:
+                        stream = self.transcriber.open_preview()  # type: ignore[attr-defined]
+                    text = stream.feed(chunk[: max(0, limit - offset)])
+                finally:
+                    self._transcribing.release()
+                offset = end
+                if not stop_event.is_set() and text:
+                    self._emit_preview(text)
+        except Exception:  # noqa: BLE001 - preview is best-effort; dictation continues
+            logging.warning("Live preview stopped after an error.", exc_info=True)
+        finally:
+            if stream is not None:
+                # Lock-free: closing only drops buffers and never touches the model.
+                stream.close()
+
+    def _emit_preview(self, text: str | None) -> None:
+        callback = self._preview_callback
+        if callback is None:
+            return
+        try:
+            callback(text)
+        except Exception:
+            logging.exception("Preview callback failed.")
 
     def _audio_input_stalled(self) -> bool:
         seconds_since_audio = getattr(self.recorder, "seconds_since_audio", None)

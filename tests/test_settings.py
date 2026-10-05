@@ -218,6 +218,7 @@ def _form(**overrides: object) -> SettingsForm:
         "input_device": "",
         "sounds": True,
         "keep_microphone_open": False,
+        "live_preview": False,
         "restore_clipboard": True,
         "voice_commands_enabled": True,
         "vocabulary": "",

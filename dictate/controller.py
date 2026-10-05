@@ -88,6 +88,7 @@ class AppController:
         self._service: Service | None = None
         self._status = ServiceStatus.STOPPED
         self._status_callback: StatusCallback | None = None
+        self._preview_callback: Callable[[str | None], None] | None = None
         self._lifecycle_lock = threading.Lock()
         self._download_lock = threading.Lock()
         self._active_download: ModelManager | None = None
@@ -203,6 +204,16 @@ class AppController:
         paste(text)
         return True
 
+    def set_preview_callback(self, callback: Callable[[str | None], None] | None) -> None:
+        self._preview_callback = callback
+        set_preview = getattr(self._service, "set_preview_callback", None)
+        if set_preview is not None:
+            set_preview(callback)
+
+    def input_level(self) -> float:
+        level = getattr(self._service, "input_level", None)
+        return float(level()) if level is not None else 0.0
+
     def undo_last_insertion(self) -> bool:
         undo = getattr(self._service, "undo_last_insertion", None)
         return bool(undo()) if undo is not None else False
@@ -276,6 +287,9 @@ class AppController:
         try:
             service = self.service_factory(self.config, self.history)
             service.set_status_callback(self._set_status)
+            set_preview = getattr(service, "set_preview_callback", None)
+            if set_preview is not None:
+                set_preview(self._preview_callback)
             self._service = service
             if service.start():
                 return True

@@ -221,6 +221,20 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(input_stream.call_count, 2)
         streams[0].close.assert_called_once_with()
 
+    def test_level_and_audio_since_do_not_move_vad_cursor(self) -> None:
+        recorder = Recorder(sample_rate=10, max_seconds=2)
+        recorder._recording = True
+        recorder._callback(np.full((4, 1), 0.5, dtype=np.float32), 4, None, sd.CallbackFlags())
+
+        audio, end = recorder.audio_since(1)
+
+        np.testing.assert_array_equal(audio, np.full(3, 0.5, dtype=np.float32))
+        self.assertEqual(end, 4)
+        self.assertAlmostEqual(recorder.level(), 0.5)
+        self.assertEqual(recorder.read_new_audio().size, 4)  # VAD still sees everything
+        recorder._recording = False
+        self.assertEqual(recorder.level(), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

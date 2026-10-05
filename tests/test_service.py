@@ -628,6 +628,110 @@ class ServiceTests(unittest.TestCase):
 
         self.assertEqual((recorder.opens, recorder.closes), (1, 1))
 
+    def test_live_preview_streams_text_then_hides(self) -> None:
+        class PreviewRecorder(LoudRecorder):
+            def audio_since(self, offset: int) -> tuple[np.ndarray, int]:
+                return np.ones(800, dtype=np.float32), offset + 800
+
+        class Stream:
+            def __init__(self) -> None:
+                self.fed = 0
+                self.closed = False
+
+            def feed(self, audio: np.ndarray) -> str:
+                self.fed += audio.size
+                return f"heard {self.fed}"
+
+            def close(self) -> None:
+                self.closed = True
+
+        class PreviewTranscriber(FakeTranscriber):
+            def __init__(self) -> None:
+                super().__init__()
+                self.stream = Stream()
+
+            def open_preview(self) -> Stream:
+                return self.stream
+
+        shown: list[str | None] = []
+        got_text = threading.Event()
+
+        def on_preview(text: str | None) -> None:
+            shown.append(text)
+            if text:
+                got_text.set()
+
+        transcriber = PreviewTranscriber()
+        service = DictateService(
+            AppConfig(mode="hold", sounds=False, live_preview=True),
+            recorder=PreviewRecorder(duration=1.0),  # type: ignore[arg-type]
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+        service.set_preview_callback(on_preview)
+
+        with mock.patch("dictate.service.PREVIEW_INTERVAL_SECONDS", 0.001):
+            service._on_hotkey_press()
+            self.assertTrue(got_text.wait(2))
+            service._on_hotkey_release()
+
+        self.assertTrue(shown[0].startswith("heard"))  # type: ignore[union-attr]
+        self.assertIsNone(shown[-1])
+        self.assertTrue(transcriber.stream.closed)
+        self.assertIsNone(service._preview_thread)
+        service.stop()
+
+    def test_preview_skips_while_final_transcription_runs(self) -> None:
+        class Stream:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def feed(self, audio: np.ndarray) -> str:
+                self.calls += 1
+                return "x"
+
+            def close(self) -> None:
+                pass
+
+        stream = Stream()
+        transcriber = FakeTranscriber()
+        transcriber.open_preview = lambda: stream  # type: ignore[attr-defined]
+        recorder = LoudRecorder(duration=1.0)
+        recorder.audio_since = lambda offset: (np.ones(10, dtype=np.float32), offset + 10)  # type: ignore[attr-defined]
+        service = DictateService(
+            AppConfig(sounds=False, live_preview=True),
+            recorder=recorder,  # type: ignore[arg-type]
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+        stop_event = threading.Event()
+        service._transcribing.acquire()
+        try:
+            with mock.patch("dictate.service.PREVIEW_INTERVAL_SECONDS", 0.001):
+                worker = threading.Thread(target=service._preview_loop, args=(stop_event,))
+                worker.start()
+                stop_event.wait(0.05)
+                stop_event.set()
+                worker.join(2)
+        finally:
+            service._transcribing.release()
+
+        self.assertEqual(stream.calls, 0)
+
+    def test_preview_disabled_or_unsupported_starts_no_thread(self) -> None:
+        service = DictateService(
+            AppConfig(sounds=False, live_preview=True, vad_auto_stop=False),
+            recorder=LoudRecorder(duration=1.0),  # type: ignore[arg-type]
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]  # no open_preview
+            injector=FakeInjector(),
+        )
+
+        service._on_hotkey_press()
+
+        self.assertIsNone(service._preview_thread)
+        self.assertEqual(service.input_level(), 0.0)
+        service.stop()
+
     def test_start_cue_plays_before_microphone_opens(self) -> None:
         events: list[str] = []
 

@@ -214,6 +214,36 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual([e.text for e in controller.history.entries()], ["second"])
             self.assertIn("second", controller.history_text())
 
+    def test_preview_callback_and_level_reach_new_services(self) -> None:
+        class PreviewService(FakeService):
+            def __init__(self, config: AppConfig) -> None:
+                super().__init__(config)
+                self.preview_callback = None
+
+            def set_preview_callback(self, callback: object) -> None:
+                self.preview_callback = callback
+
+            def input_level(self) -> float:
+                return 0.07
+
+        services: list[PreviewService] = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            controller = AppController(
+                config_path=Path(temp_dir) / "config.toml",
+                service_factory=lambda config, _history=None: (
+                    services.append(PreviewService(config)) or services[-1]
+                ),
+                model_manager_factory=lambda *_args: FakeModelManager(True, lambda _s: None),
+            )
+            self.assertEqual(controller.input_level(), 0.0)
+            callback = mock.Mock()
+            controller.set_preview_callback(callback)
+            self.assertTrue(controller.start())
+            self.assertIs(services[0].preview_callback, callback)
+            self.assertEqual(controller.input_level(), 0.07)
+            controller.apply_config(AppConfig(engine="whisper"))
+            self.assertIs(services[-1].preview_callback, callback)
+
     def test_paste_text_and_download_controls_delegate(self) -> None:
         class PastingService(FakeService):
             def __init__(self, config: AppConfig) -> None:

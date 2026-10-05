@@ -137,6 +137,7 @@ class Recorder:
         self._sample_count = 0
         self._read_offset = 0
         self._last_audio_at = 0.0
+        self._level = 0.0
         self._preroll = np.zeros(int(sample_rate * preroll_seconds), dtype=np.float32)
         self._preroll_end = 0
         self._preroll_filled = 0
@@ -276,6 +277,20 @@ class Recorder:
             last = self._last_audio_at
         return max(0.0, time.monotonic() - last)
 
+    def level(self) -> float:
+        """RMS of the most recent input callback, for the level meter."""
+
+        with self._lock:
+            return self._level if self._recording else 0.0
+
+    def audio_since(self, offset: int) -> tuple[np.ndarray, int]:
+        """Samples recorded after ``offset``, without moving the VAD read cursor."""
+
+        with self._lock:
+            end = self._sample_count
+            audio = self._buffer[min(offset, end) : end].copy()
+        return audio, end
+
     def read_new_audio(self) -> np.ndarray:
         """Return only samples captured since the previous read.
 
@@ -302,8 +317,10 @@ class Recorder:
             logging.warning("Audio capture warning: %s", status)
 
         chunk = np.asarray(indata[:, 0], dtype=np.float32)
+        level = float(np.sqrt(np.mean(np.square(chunk)))) if chunk.size else 0.0
         with self._lock:
             self._last_audio_at = time.monotonic()
+            self._level = level
             if not self._recording:
                 self._write_preroll_locked(chunk)
                 return
