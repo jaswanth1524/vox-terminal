@@ -31,6 +31,8 @@ uv export --frozen --no-dev --no-emit-project --no-hashes \
 "$ROOT/.venv/bin/python" "$ROOT/scripts/generate_sbom.py" \
   --app "$APP" \
   --analysis "$ROOT/build/VoxTerminal/PYZ-00.toc" \
+  --lock "$ROOT/uv.lock" \
+  --archive "$ARCHIVE" \
   --output "$SBOM"
 
 echo "Release artifacts:"

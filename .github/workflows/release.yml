@@ -51,20 +51,24 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
           ALLOW_ADHOC_RELEASE: ${{ vars.ALLOW_ADHOC_RELEASE }}
         run: |
-          configured=0
-          for value in \
-            "$MACOS_CERTIFICATE_BASE64" \
-            "$MACOS_CERTIFICATE_PASSWORD" \
-            "$MACOS_SIGNING_IDENTITY" \
-            "$APPLE_ID" \
-            "$APPLE_TEAM_ID" \
-            "$APPLE_APP_SPECIFIC_PASSWORD"; do
-            if [[ -n "$value" ]]; then
-              configured=$((configured + 1))
-            fi
-          done
+          count() {
+            local set=0
+            for value in "$@"; do
+              if [[ -n "$value" ]]; then set=$((set + 1)); fi
+            done
+            echo "$set"
+          }
+          certificate=$(count "$MACOS_CERTIFICATE_BASE64" "$MACOS_CERTIFICATE_PASSWORD" \
+            "$MACOS_SIGNING_IDENTITY")
+          apple_id=$(count "$APPLE_ID" "$APPLE_TEAM_ID" "$APPLE_APP_SPECIFIC_PASSWORD")
+          api_key=$(count "$APP_STORE_CONNECT_KEY_ID" "$APP_STORE_CONNECT_ISSUER_ID" \
+            "$APP_STORE_CONNECT_KEY_BASE64")
+          configured=$((certificate + apple_id + api_key))
 
           if [[ "$configured" -eq 0 ]]; then
             # Gatekeeper blocks ad-hoc builds for users, so publishing one is opt-in.
@@ -79,8 +83,16 @@ jobs:
             exit 0
           fi
 
-          if [[ "$configured" -ne 6 ]]; then
-            echo "Apple release secrets are partially configured; refusing an ambiguous release." >&2
+          # Signing needs the whole certificate set and one complete notarization set:
+          # an App Store Connect API key (preferred) or Apple ID credentials.
+          for group in "$certificate" "$apple_id" "$api_key"; do
+            if [[ "$group" -ne 0 && "$group" -ne 3 ]]; then
+              echo "Apple release secrets are partially configured; refusing an ambiguous release." >&2
+              exit 1
+            fi
+          done
+          if [[ "$certificate" -ne 3 || ( "$apple_id" -ne 3 && "$api_key" -ne 3 ) ]]; then
+            echo "Developer ID signing needs the certificate secrets plus API key or Apple ID notarization secrets." >&2
             exit 1
           fi
 
@@ -118,6 +130,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
         run: |
           sh scripts/notarize_app.sh
           REQUIRE_GATEKEEPER=1 make release-check
@@ -129,6 +144,15 @@ jobs:
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: "dist/release/*"
+
+      - name: Locate SBOM
+        run: echo "SBOM_PATH=$(ls dist/release/*.spdx.json)" >> "$GITHUB_ENV"
+
+      - name: Attest SBOM
+        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2.4.0
+        with:
+          subject-path: "dist/release/*.zip"
+          sbom-path: ${{ env.SBOM_PATH }}
 
       - name: Publish GitHub release
         if: github.event_name == 'push'

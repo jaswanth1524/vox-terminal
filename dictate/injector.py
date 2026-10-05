@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 from Quartz import (
@@ -61,9 +63,66 @@ def accessibility_trusted() -> bool:
     return bool(AXIsProcessTrusted())
 
 
-def build_injector(*, paste_mode: str, restore_clipboard: bool) -> TextInjector:
+# Apps that read the pasteboard late: Electron apps (VS Code, Slack, Discord, ...)
+# are detected from their bundle; remote-desktop clients forward Cmd-V over the
+# network before the remote side reads the clipboard.
+SLOW_PASTE_BUNDLE_IDS = frozenset(
+    {
+        "com.apple.ScreenSharing",
+        "com.microsoft.rdc.macos",
+        "com.microsoft.rdc.osx.beta",
+        "com.p5sys.jump.mac.viewer",
+        "com.edovia.screens5",
+        "com.teamviewer.TeamViewer",
+        "com.realvnc.vncviewer",
+        "com.citrix.receiver.icaviewer.mac",
+        "com.vmware.horizon",
+        "tv.parsec.www",
+    }
+)
+SLOW_PASTE_RESTORE_SECONDS = 1.0
+
+
+def is_slow_paste_app(bundle_id: str | None, bundle_path: str | None) -> bool:
+    if bundle_id in SLOW_PASTE_BUNDLE_IDS:
+        return True
+    if not bundle_path:
+        return False
+    return _has_electron_framework(bundle_path)
+
+
+@functools.lru_cache(maxsize=64)
+def _has_electron_framework(bundle_path: str) -> bool:
+    return (Path(bundle_path) / "Contents/Frameworks/Electron Framework.framework").exists()
+
+
+def frontmost_app_is_slow_to_paste() -> bool:
+    try:
+        from AppKit import NSWorkspace
+
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+    except Exception:  # noqa: BLE001 - PyObjC boundary
+        return False
+    if app is None:
+        return False
+    url = app.bundleURL()
+    return is_slow_paste_app(
+        str(app.bundleIdentifier() or ""),
+        str(url.path()) if url is not None else None,
+    )
+
+
+def build_injector(
+    *,
+    paste_mode: str,
+    restore_clipboard: bool,
+    restore_delay_seconds: float = 0.3,
+) -> TextInjector:
     if paste_mode == "clipboard":
-        return ClipboardInjector(restore_clipboard=restore_clipboard)
+        return ClipboardInjector(
+            restore_clipboard=restore_clipboard,
+            restore_delay_seconds=restore_delay_seconds,
+        )
     if paste_mode == "keystroke":
         return KeystrokeInjector()
     raise ValueError(f"Unsupported paste_mode: {paste_mode}")
@@ -127,6 +186,7 @@ class ClipboardInjector:
     timer_factory: Callable[[float, Callable[[], None]], Any] = threading.Timer
     pasteboard_factory: Callable[[], Pasteboard] = SystemPasteboard
     trust_check: Callable[[], bool] = accessibility_trusted
+    slow_app_check: Callable[[], bool] = frontmost_app_is_slow_to_paste
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _restore_timer: Any | None = field(default=None, init=False)
     _original_clipboard: PasteboardSnapshot | None = field(default=None, init=False)
@@ -180,7 +240,10 @@ class ClipboardInjector:
                     self._restore_timer = None
                     self._original_clipboard = None
 
-        timer = self.timer_factory(self.restore_delay_seconds, restore)
+        delay = self.restore_delay_seconds
+        if self.slow_app_check():
+            delay = max(delay, SLOW_PASTE_RESTORE_SECONDS)
+        timer = self.timer_factory(delay, restore)
         timer.daemon = True
         self._restore_timer = timer
         timer.start()
@@ -233,15 +296,18 @@ class KeystrokeInjector:
             return
         if not self.trust_check():
             raise InjectionError(ACCESSIBILITY_REQUIRED_MESSAGE)
+        # Build every event before posting any: if Quartz fails, it fails before
+        # a single character lands, instead of leaving half a transcript typed.
         try:
-            for chunk in utf16_chunks(text):
-                self._type_chunk(chunk)
-                if self.key_delay_seconds:
-                    time.sleep(self.key_delay_seconds)
+            events = [self._chunk_events(chunk) for chunk in utf16_chunks(text)]
         except Exception as exc:
             raise InjectionError(f"Could not type transcript: {exc}") from exc
+        for key_down, key_up in events:
+            self._post(key_down, key_up)
+            if self.key_delay_seconds:
+                time.sleep(self.key_delay_seconds)
 
-    def _type_chunk(self, chunk: str) -> None:
+    def _chunk_events(self, chunk: str) -> tuple[Any, Any]:
         key_down = CGEventCreateKeyboardEvent(None, 0, True)
         key_up = CGEventCreateKeyboardEvent(None, 0, False)
         if key_down is None or key_up is None:
@@ -249,6 +315,9 @@ class KeystrokeInjector:
         length = utf16_length(chunk)
         CGEventKeyboardSetUnicodeString(key_down, length, chunk)
         CGEventKeyboardSetUnicodeString(key_up, length, chunk)
+        return key_down, key_up
+
+    def _post(self, key_down: Any, key_up: Any) -> None:
         CGEventPost(kCGHIDEventTap, key_down)
         CGEventPost(kCGHIDEventTap, key_up)
 

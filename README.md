@@ -256,7 +256,9 @@ phrases must contain at least one letter or number.
 - Transcript history is process-local and is never uploaded.
 - Clipboard pasting briefly places the transcript on the pasteboard, marked
   transient and concealed so clipboard managers skip it, then restores every
-  item you had copied (including images and files).
+  item you had copied (including images and files). The restore waits
+  `clipboard_restore_delay_ms` (300 by default), and 1 second for Electron apps
+  and remote-desktop clients, which read the clipboard late.
 - Performance history contains numeric timings, not audio or transcript text.
 - Normal runtime installs a Python audit-hook guard that rejects outbound
   sockets opened from Python code. It does not cover native libraries or
@@ -316,6 +318,14 @@ on a hosted macOS arm64 runner from the frozen `uv.lock`.
 `pyproject.toml` is the single version source. A `v<version>` tag runs the release
 workflow and produces a versioned ZIP, SHA-256 checksum, dependency report, SPDX
 2.3 SBOM, and GitHub provenance attestation.
+
+Notarization accepts either an App Store Connect API key
+(`APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`,
+`APP_STORE_CONNECT_KEY_BASE64`, preferred) or Apple ID credentials, alongside the
+Developer ID certificate secrets. The SPDX SBOM lists every bundled package with
+its SPDX license, the SHA-256 of the exact locked wheel or source archive, the
+bundled CPython runtime, and the release ZIP's checksum, and it is attested with
+the release.
 
 Without Apple credentials, a tag push fails unless the `ALLOW_ADHOC_RELEASE`
 repository variable is `true`, because Gatekeeper blocks ad-hoc builds for

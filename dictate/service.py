@@ -77,6 +77,7 @@ class DictateService:
         self.injector = injector or build_injector(
             paste_mode=config.paste_mode,
             restore_clipboard=config.restore_clipboard,
+            restore_delay_seconds=config.clipboard_restore_delay_ms / 1000,
         )
         self.history = history or TranscriptHistory(config.history_size)
         self.latency_history = latency_history or LatencyHistory()
@@ -234,13 +235,15 @@ class DictateService:
         with self._recording_lock:
             old = self.config
             self.config = config
-            if (old.paste_mode, old.restore_clipboard) != (
+            if (old.paste_mode, old.restore_clipboard, old.clipboard_restore_delay_ms) != (
                 config.paste_mode,
                 config.restore_clipboard,
+                config.clipboard_restore_delay_ms,
             ):
                 self.injector = build_injector(
                     paste_mode=config.paste_mode,
                     restore_clipboard=config.restore_clipboard,
+                    restore_delay_seconds=config.clipboard_restore_delay_ms / 1000,
                 )
             if (old.replacement_rules, old.voice_macros, old.voice_commands_enabled) != (
                 config.replacement_rules,

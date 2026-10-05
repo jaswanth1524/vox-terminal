@@ -4,6 +4,7 @@ import logging
 import subprocess
 import threading
 from contextlib import suppress
+from typing import TYPE_CHECKING
 
 import rumps
 from PyObjCTools import AppHelper
@@ -15,6 +16,10 @@ from .hud import PreviewHud, level_bar
 from .paths import DEFAULT_PATHS
 from .permissions import PermissionReport, check_all, request
 from .settings import SettingsDialog
+
+if TYPE_CHECKING:
+    from .config import AppConfig
+    from .controller import AppController
 
 QUIT_CLEANUP_TIMEOUT_SECONDS = 3.0
 RECENT_TRANSCRIPT_LIMIT = 10
@@ -81,7 +86,7 @@ def copy_to_clipboard(text: str) -> None:
 
 
 class DictateMenuBar(rumps.App):
-    def __init__(self, service: object) -> None:
+    def __init__(self, service: AppController) -> None:
         super().__init__("🎙️", quit_button=None)  # pyright: ignore[reportArgumentType]
         self.service = service
         self._status = "loading"
@@ -312,7 +317,7 @@ class DictateMenuBar(rumps.App):
             daemon=True,
         ).start()
 
-    def _apply_settings(self, config: object) -> None:
+    def _apply_settings(self, config: AppConfig) -> None:
         try:
             check = getattr(self.service, "model_available_for", None)
             if check is not None and not check(config):
@@ -328,7 +333,7 @@ class DictateMenuBar(rumps.App):
         if not ok and getattr(self.service, "status", "error") != "model_missing":
             self.set_status("error")
 
-    def _confirm_model_download(self, config: object) -> None:
+    def _confirm_model_download(self, config: AppConfig) -> None:
         engine = str(getattr(config, "engine", "speech"))
         size = "about 2.3 GB" if engine == "parakeet" else "about 1.5 GB"
         response = rumps.alert(
@@ -347,7 +352,7 @@ class DictateMenuBar(rumps.App):
                 daemon=True,
             ).start()
 
-    def _download_and_apply(self, config: object) -> None:
+    def _download_and_apply(self, config: AppConfig) -> None:
         try:
             ok = self.service.download_and_apply(config)
         except Exception as exc:  # noqa: BLE001 - UI boundary

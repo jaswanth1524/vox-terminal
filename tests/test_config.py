@@ -326,6 +326,15 @@ class ConfigTests(unittest.TestCase):
 
         self.assertEqual((config.hotkey, config.mode), ("f13", "hybrid"))
 
+    def test_validates_clipboard_restore_delay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text("clipboard_restore_delay_ms = 750", encoding="utf-8")
+            self.assertEqual(load_config(path).clipboard_restore_delay_ms, 750)
+            path.write_text("clipboard_restore_delay_ms = 10", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "clipboard_restore_delay_ms"):
+                load_config(path)
+
     def test_rejects_unknown_hotkey(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.toml"

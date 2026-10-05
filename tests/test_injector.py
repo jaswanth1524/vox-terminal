@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from dictate.injector import (
+    SLOW_PASTE_RESTORE_SECONDS,
     ClipboardInjector,
     InjectionError,
     KeystrokeInjector,
     PasteboardSnapshot,
     build_injector,
+    is_slow_paste_app,
     utf16_chunks,
     utf16_length,
 )
@@ -73,6 +77,7 @@ class MemoryClipboardInjector(ClipboardInjector):
         trusted: bool = True,
     ) -> None:
         self.board = FakePasteboard(items)
+        self.slow_app = False
         self.pastes = 0
         self.fail_paste = False
         self.timers: list[FakeTimer] = []
@@ -81,6 +86,7 @@ class MemoryClipboardInjector(ClipboardInjector):
             timer_factory=self._timer,
             pasteboard_factory=lambda: self.board,
             trust_check=lambda: trusted,
+            slow_app_check=lambda: self.slow_app,
         )
 
     def _timer(self, delay: float, callback: object) -> FakeTimer:
@@ -192,6 +198,33 @@ class InjectorTests(unittest.TestCase):
             build_injector(paste_mode="invalid", restore_clipboard=True)
 
 
+class SlowPasteAppTests(unittest.TestCase):
+    def test_slow_apps_get_a_longer_restore_delay(self) -> None:
+        delays: list[float] = []
+        injector = MemoryClipboardInjector()
+        injector.timer_factory = lambda delay, callback: (  # type: ignore[method-assign]
+            delays.append(delay) or FakeTimer(delay, callback)
+        )
+
+        injector.inject("fast app")
+        injector.slow_app = True
+        injector.inject("electron app")
+
+        self.assertEqual(delays, [0.3, SLOW_PASTE_RESTORE_SECONDS])
+
+    def test_detects_electron_bundles_and_remote_desktop_clients(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            electron = Path(temp_dir) / "Code.app"
+            (electron / "Contents/Frameworks/Electron Framework.framework").mkdir(parents=True)
+            native = Path(temp_dir) / "TextEdit.app"
+            native.mkdir()
+
+            self.assertTrue(is_slow_paste_app("com.microsoft.VSCode", str(electron)))
+            self.assertFalse(is_slow_paste_app("com.apple.TextEdit", str(native)))
+        self.assertTrue(is_slow_paste_app("com.apple.ScreenSharing", None))
+        self.assertFalse(is_slow_paste_app(None, None))
+
+
 class KeystrokeInjectorTests(unittest.TestCase):
     def test_utf16_length_counts_surrogate_pairs(self) -> None:
         self.assertEqual(utf16_length("a"), 1)
@@ -208,23 +241,47 @@ class KeystrokeInjectorTests(unittest.TestCase):
 
     def test_types_text_in_event_sized_chunks(self) -> None:
         injector = KeystrokeInjector(key_delay_seconds=0, trust_check=lambda: True)
-        typed: list[str] = []
+        posted: list[str] = []
 
-        with mock.patch.object(KeystrokeInjector, "_type_chunk", side_effect=typed.append):
+        with (
+            mock.patch.object(KeystrokeInjector, "_chunk_events", side_effect=lambda c: (c, c)),
+            mock.patch.object(
+                KeystrokeInjector, "_post", side_effect=lambda down, _up: posted.append(down)
+            ),
+        ):
             injector.inject("x" * 45)
 
-        self.assertEqual(typed, ["x" * 20, "x" * 20, "x" * 5])
+        self.assertEqual(posted, ["x" * 20, "x" * 20, "x" * 5])
+
+    def test_event_failure_types_nothing(self) -> None:
+        injector = KeystrokeInjector(key_delay_seconds=0, trust_check=lambda: True)
+        created: list[str] = []
+
+        def build(chunk: str) -> tuple[str, str]:
+            if len(created) == 2:
+                raise InjectionError("Quartz could not create keyboard events")
+            created.append(chunk)
+            return chunk, chunk
+
+        with (
+            mock.patch.object(KeystrokeInjector, "_chunk_events", side_effect=build),
+            mock.patch.object(KeystrokeInjector, "_post") as post,
+            self.assertRaisesRegex(InjectionError, "Could not type transcript"),
+        ):
+            injector.inject("y" * 60)
+
+        post.assert_not_called()
 
     def test_untrusted_process_types_nothing(self) -> None:
         injector = KeystrokeInjector(key_delay_seconds=0, trust_check=lambda: False)
 
         with (
-            mock.patch.object(KeystrokeInjector, "_type_chunk") as type_chunk,
+            mock.patch.object(KeystrokeInjector, "_post") as post,
             self.assertRaisesRegex(InjectionError, "Accessibility"),
         ):
             injector.inject("hello")
 
-        type_chunk.assert_not_called()
+        post.assert_not_called()
 
 
 if __name__ == "__main__":

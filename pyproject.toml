@@ -4,6 +4,11 @@ version = "0.3.0"
 description = "Local macOS push-to-talk dictation for terminals and apps"
 readme = "README.md"
 requires-python = ">=3.11"
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3.11",
+]
 dependencies = [
     # dictate/network.py and transcriber.py patch huggingface_hub.constants.
     "huggingface-hub>=1.22,<2",
@@ -81,9 +86,9 @@ ignore = ["S603"]
 include = ["dictate"]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
-# PyObjC creates framework symbols (NSPasteboard, CGEventPost, ...) at runtime,
-# so static analysis cannot see them; keep these visible without failing.
-reportAttributeAccessIssue = "warning"
+# typings/ holds Any-typed stubs for PyObjC modules, whose framework symbols
+# (NSPasteboard, CGEventPost, ...) only exist at runtime.
+stubPath = "typings"
 
 [tool.coverage.run]
 branch = true

@@ -61,6 +61,8 @@ class AppConfig:
     # Parakeet only: show an approximate transcript while recording.
     live_preview: bool = False
     restore_clipboard: bool = True
+    # Wait before restoring the clipboard; apps known to read it late get 1 s.
+    clipboard_restore_delay_ms: int = 300
     min_recording_ms: int = 300
     max_recording_seconds: int = 120
     silence_rms_threshold: float = 0.002
@@ -310,6 +312,8 @@ def validate_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         raise ValueError(f"{path}: mode must be 'hold', 'toggle', or 'hybrid'")
     if config.paste_mode not in {"clipboard", "keystroke"}:
         raise ValueError(f"{path}: paste_mode must be 'clipboard' or 'keystroke'")
+    if not 50 <= config.clipboard_restore_delay_ms <= 5_000:
+        raise ValueError(f"{path}: clipboard_restore_delay_ms must be between 50 and 5000")
     if config.min_recording_ms < 0:
         raise ValueError(f"{path}: min_recording_ms must be non-negative")
     if config.max_recording_seconds <= 0:
