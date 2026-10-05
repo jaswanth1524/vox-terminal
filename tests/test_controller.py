@@ -158,9 +158,11 @@ class ControllerTests(unittest.TestCase):
     def test_sound_only_change_applies_without_reloading_model(self) -> None:
         transcriber = FakeTranscriber()
         injector = FakeInjector()
-        with tempfile.TemporaryDirectory() as temp_dir, mock.patch(
-            "dictate.service.HotkeyListener"
-        ), mock.patch("dictate.service.frontmost_pid", return_value=None):
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch("dictate.service.HotkeyListener"),
+            mock.patch("dictate.service.frontmost_pid", return_value=None),
+        ):
             controller = self._real_service_controller(temp_dir, transcriber, injector)
             self.assertTrue(controller.start())
             service = controller._service
@@ -176,16 +178,16 @@ class ControllerTests(unittest.TestCase):
 
     def test_engine_change_restarts_service(self) -> None:
         transcriber = FakeTranscriber()
-        with tempfile.TemporaryDirectory() as temp_dir, mock.patch(
-            "dictate.service.HotkeyListener"
-        ), mock.patch("dictate.service.frontmost_pid", return_value=None):
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch("dictate.service.HotkeyListener"),
+            mock.patch("dictate.service.frontmost_pid", return_value=None),
+        ):
             controller = self._real_service_controller(temp_dir, transcriber, FakeInjector())
             self.assertTrue(controller.start())
             first = controller._service
 
-            self.assertTrue(
-                controller.apply_config(replace(controller.config, language="fr"))
-            )
+            self.assertTrue(controller.apply_config(replace(controller.config, language="fr")))
 
             self.assertIsNot(controller._service, first)
             self.assertEqual(transcriber.loads, 2)
@@ -196,10 +198,9 @@ class ControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             controller = AppController(
                 config_path=Path(temp_dir) / "config.toml",
-                service_factory=lambda config, _history=None: services.append(
-                    FakeService(config)
-                )
-                or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config)) or services[-1]
+                ),
                 model_manager_factory=lambda *_args: FakeModelManager(True, lambda _s: None),
             )
             self.assertTrue(controller.start())
@@ -226,10 +227,9 @@ class ControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             controller = AppController(
                 config_path=Path(temp_dir) / "config.toml",
-                service_factory=lambda config, _history=None: services.append(
-                    PastingService(config)
-                )
-                or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(PastingService(config)) or services[-1]
+                ),
                 model_manager_factory=lambda *_args: FakeModelManager(True, lambda _s: None),
             )
             self.assertFalse(controller.paste_text("too early"))
@@ -252,7 +252,9 @@ class ControllerTests(unittest.TestCase):
             path = Path(temp_dir) / "config.toml"
             controller = AppController(
                 config_path=path,
-                service_factory=lambda config, _history=None: services.append(FakeService(config)) or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config)) or services[-1]
+                ),
                 model_manager_factory=managers,
             )
             self.assertTrue(controller.start())
@@ -274,7 +276,9 @@ class ControllerTests(unittest.TestCase):
             path = Path(temp_dir) / "config.toml"
             controller = AppController(
                 config_path=path,
-                service_factory=lambda config, _history=None: services.append(FakeService(config)) or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config)) or services[-1]
+                ),
                 model_manager_factory=managers,
             )
             self.assertTrue(controller.start())
@@ -292,13 +296,13 @@ class ControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             controller = AppController(
                 config_path=Path(temp_dir) / "config.toml",
-                service_factory=lambda config, _history=None: services.append(FakeService(config)) or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config)) or services[-1]
+                ),
                 model_manager_factory=lambda *_args: manager,
             )
             result: list[bool] = []
-            worker = threading.Thread(
-                target=lambda: result.append(controller.download_and_start())
-            )
+            worker = threading.Thread(target=lambda: result.append(controller.download_and_start()))
             worker.start()
             self.assertTrue(manager.downloading.wait(2))
 
@@ -335,7 +339,9 @@ class ControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             controller = AppController(
                 config_path=Path(temp_dir) / "config.toml",
-                service_factory=lambda config, _history=None: services.append(FakeService(config)) or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config)) or services[-1]
+                ),
                 model_manager_factory=lambda _engine, _model, _language, callback: FakeModelManager(
                     False, callback
                 ),
@@ -368,7 +374,9 @@ class ControllerTests(unittest.TestCase):
             path = Path(temp_dir) / "config.toml"
             controller = AppController(
                 config_path=path,
-                service_factory=lambda config, _history=None: services.append(FakeService(config)) or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config)) or services[-1]
+                ),
                 model_manager_factory=lambda _engine, _model, _language, callback: manager,
             )
             self.assertTrue(controller.start())
@@ -387,7 +395,9 @@ class ControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             controller = AppController(
                 config_path=Path(temp_dir) / "config.toml",
-                service_factory=lambda config, _history=None: services.append(FakeService(config)) or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config)) or services[-1]
+                ),
                 model_manager_factory=lambda _engine, _model, _language, callback: manager,
             )
 
@@ -409,7 +419,9 @@ class ControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             controller = AppController(
                 config_path=Path(temp_dir) / "config.toml",
-                service_factory=lambda config, _history=None: services.append(FakeService(config)) or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config)) or services[-1]
+                ),
                 model_manager_factory=lambda _engine, _model, _language, callback: manager,
             )
 
@@ -426,10 +438,9 @@ class ControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             controller = AppController(
                 config_path=Path(temp_dir) / "config.toml",
-                service_factory=lambda config, _history=None: services.append(
-                    FakeService(config, starts=False)
-                )
-                or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config, starts=False)) or services[-1]
+                ),
                 model_manager_factory=lambda _engine, _model, _language, callback: manager,
             )
 
@@ -445,7 +456,9 @@ class ControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             controller = AppController(
                 config_path=Path(temp_dir) / "config.toml",
-                service_factory=lambda config, _history=None: services.append(FakeService(config)) or services[-1],
+                service_factory=lambda config, _history=None: (
+                    services.append(FakeService(config)) or services[-1]
+                ),
                 model_manager_factory=lambda _engine, _model, _language, callback: manager,
             )
             self.assertTrue(controller.start())

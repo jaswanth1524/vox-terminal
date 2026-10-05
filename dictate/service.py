@@ -182,20 +182,20 @@ class DictateService:
         if self._listener is not None:
             try:
                 self._listener.stop()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - cleanup must not abort shutdown
                 logging.warning("Could not stop hotkey listener: %s", exc)
             self._listener = None
         with self._recording_lock:
             if self.recorder.is_recording:
                 try:
                     self.recorder.stop()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - cleanup must not abort shutdown
                     logging.warning("Could not stop active recording: %s", exc)
             close = getattr(self.recorder, "close", None)
             if close is not None:
                 try:
                     close()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - cleanup must not abort shutdown
                     logging.warning("Could not close audio input: %s", exc)
         # Wake the worker so it exits; queued jobs are dropped after shutdown.
         self._jobs.put(None)
@@ -204,7 +204,7 @@ class DictateService:
             if close is not None:
                 try:
                     close()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - cleanup must not abort shutdown
                     logging.warning("Could not close transcription engine: %s", exc)
         self._set_status(ServiceStatus.STOPPED)
 
@@ -269,9 +269,7 @@ class DictateService:
     def undo_last_insertion(self) -> bool:
         """Remove the previous dictation with Backspace when that is provably safe."""
 
-        count, reason = undo_count(
-            self._last_insertion, self._frontmost_pid(), time.monotonic()
-        )
+        count, reason = undo_count(self._last_insertion, self._frontmost_pid(), time.monotonic())
         if count is None:
             logging.info("Undo refused: %s", reason)
             self.last_error = reason
@@ -526,11 +524,7 @@ class DictateService:
         return thread
 
     def _join_vad_monitor(self, thread: threading.Thread | None) -> None:
-        if (
-            thread is not None
-            and thread.is_alive()
-            and threading.current_thread() is not thread
-        ):
+        if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
             thread.join(timeout=1.0)
 
     def _stop_vad_monitor(self) -> None:
@@ -563,7 +557,7 @@ class DictateService:
                         new_audio,
                         sample_rate=self.recorder.sample_rate,
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - VAD must never end the recording
                     logging.warning("VAD auto-stop failed; continuing recording: %s", exc)
                     return
             if decision.should_stop:
@@ -704,11 +698,11 @@ class DictateService:
                 sound.stop()
             if sound.play():
                 return
-        except Exception:
+        except Exception:  # noqa: BLE001 - fall back to afplay on any failure
             logging.debug("NSSound playback failed; falling back to afplay.", exc_info=True)
         try:
             subprocess.Popen(
-                ["afplay", sound_path],
+                ["/usr/bin/afplay", sound_path],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -717,8 +711,7 @@ class DictateService:
 
     def _warn_input_monitoring(self) -> None:
         logging.warning(
-            "No keyboard events observed. If %s does not work, grant "
-            "Input Monitoring to %s.",
+            "No keyboard events observed. If %s does not work, grant Input Monitoring to %s.",
             hotkey_title(self.config.hotkey),
             permission_target_description(),
         )

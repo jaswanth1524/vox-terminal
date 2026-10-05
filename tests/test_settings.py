@@ -115,9 +115,12 @@ class PhraseRuleSettingsTests(unittest.TestCase):
             "dangling escape": "spoken => \\",
         }
         for expected_error, invalid_rule in invalid_rules.items():
-            with self.subTest(expected_error=expected_error), self.assertRaisesRegex(
-                ValueError,
-                rf"Voice macros, line 2: .*{expected_error}",
+            with (
+                self.subTest(expected_error=expected_error),
+                self.assertRaisesRegex(
+                    ValueError,
+                    rf"Voice macros, line 2: .*{expected_error}",
+                ),
             ):
                 parse_phrase_rules(f"\n{invalid_rule}", "Voice macros")
 
@@ -162,9 +165,7 @@ class SettingsActionsTests(unittest.TestCase):
 
         self.assertFalse(dialog.accepted)
         self.assertIsNone(dialog.updated_config)
-        alert.setInformativeText_.assert_called_once_with(
-            "Voice macros, line 2: invalid"
-        )
+        alert.setInformativeText_.assert_called_once_with("Voice macros, line 2: invalid")
         alert.runModal.assert_called_once_with()
         app.stopModalWithCode_.assert_not_called()
 

@@ -106,9 +106,7 @@ def audit_engine(
         "memory_growth": memory_growth <= MEMORY_GROWTH_BUDGET_BYTES,
     }
     if bundle_path is not None:
-        gates["bundle_size"] = (
-            bundle_size is not None and bundle_size <= BUNDLE_SIZE_BUDGET_BYTES
-        )
+        gates["bundle_size"] = bundle_size is not None and bundle_size <= BUNDLE_SIZE_BUDGET_BYTES
     return PerformanceAudit(
         engine=engine.name,
         iterations=iterations,
@@ -232,7 +230,7 @@ def _synthesize_cases(directory: Path, *, voice: str, rate: int) -> list[Benchma
         path = directory / f"case-{index:02d}.wav"
         subprocess.run(
             [
-                "say",
+                "/usr/bin/say",
                 "-v",
                 voice,
                 "-r",

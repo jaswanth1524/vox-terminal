@@ -37,7 +37,7 @@ def check_input_device() -> tuple[bool, str]:
         import sounddevice as sd
 
         device = sd.query_devices(kind="input")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - diagnostics report every failure
         return False, f"No usable default input device: {exc}"
     name = device.get("name", "unknown") if isinstance(device, dict) else "unknown"
     return True, f"Default input device: {name}"

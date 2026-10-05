@@ -67,7 +67,9 @@ class LoggingConfigTests(unittest.TestCase):
 
             with (
                 mock.patch("dictate.logging_config._file_handler", side_effect=fail_requested_path),
-                mock.patch("dictate.logging_config.tempfile.gettempdir", return_value=fallback_root),
+                mock.patch(
+                    "dictate.logging_config.tempfile.gettempdir", return_value=fallback_root
+                ),
             ):
                 selected = configure_logging(requested)
 

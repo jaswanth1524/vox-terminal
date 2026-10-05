@@ -439,7 +439,9 @@ class ServiceTests(unittest.TestCase):
         service.reconfigure(AppConfig(sounds=True, paste_mode="keystroke"))
         self.assertIsNot(service.injector, injector)
 
-        service.reconfigure(AppConfig(sounds=True, paste_mode="keystroke", voice_commands_enabled=False))
+        service.reconfigure(
+            AppConfig(sounds=True, paste_mode="keystroke", voice_commands_enabled=False)
+        )
         self.assertIsNot(service.postprocessor, postprocessor)
 
     def test_reconfigure_refuses_engine_changes(self) -> None:

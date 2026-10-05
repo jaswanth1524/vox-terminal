@@ -37,7 +37,7 @@ def refresh_devices() -> None:
         try:
             sd._terminate()
             sd._initialize()
-        except Exception:
+        except Exception:  # noqa: BLE001 - PortAudio boundary
             logging.warning("Could not refresh the audio device list.", exc_info=True)
 
 
@@ -51,7 +51,7 @@ def input_device_names() -> list[str]:
     refresh_devices()
     try:
         devices = sd.query_devices()
-    except Exception:
+    except Exception:  # noqa: BLE001 - PortAudio boundary
         logging.warning("Could not list audio input devices.", exc_info=True)
         return []
     return [
@@ -349,9 +349,9 @@ def _close_stream(stream: Any | None) -> None:
         # stalls. Captured input is already in our own buffer, so aborting is
         # both lossless for Vox Terminal and bounded.
         stream.abort()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - PortAudio boundary
         logging.warning("Could not abort audio input: %s", exc)
     try:
         stream.close()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - PortAudio boundary
         logging.warning("Could not close audio input: %s", exc)

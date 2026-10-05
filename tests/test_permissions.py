@@ -31,7 +31,9 @@ class PermissionReportTests(unittest.TestCase):
         self.assertIn("Grant the missing permissions to: /Applications/Vox Terminal.app", text)
 
     def test_all_granted_has_no_target_line(self) -> None:
-        report = PermissionReport({permission: PermissionState.GRANTED for permission in Permission})
+        report = PermissionReport(
+            {permission: PermissionState.GRANTED for permission in Permission}
+        )
 
         self.assertTrue(report.all_granted)
         self.assertNotIn("Grant the missing", report.render("target"))
@@ -67,7 +69,9 @@ class PermissionRequestTests(unittest.TestCase):
     def test_undetermined_microphone_shows_system_prompt_only(self) -> None:
         device = mock.Mock()
         with (
-            mock.patch.object(permissions, "microphone_state", return_value=PermissionState.NOT_DETERMINED),
+            mock.patch.object(
+                permissions, "microphone_state", return_value=PermissionState.NOT_DETERMINED
+            ),
             mock.patch.object(permissions, "_capture_device_class", return_value=device),
             mock.patch.object(permissions, "open_privacy_pane") as open_pane,
         ):
@@ -87,7 +91,9 @@ class PermissionRequestTests(unittest.TestCase):
 
     def test_accessibility_uses_system_prompt(self) -> None:
         with (
-            mock.patch.object(permissions, "accessibility_state", return_value=PermissionState.DENIED) as state,
+            mock.patch.object(
+                permissions, "accessibility_state", return_value=PermissionState.DENIED
+            ) as state,
             mock.patch.object(permissions, "open_privacy_pane") as open_pane,
         ):
             permissions.request(Permission.ACCESSIBILITY)
@@ -97,7 +103,9 @@ class PermissionRequestTests(unittest.TestCase):
 
     def test_denied_input_monitoring_opens_pane(self) -> None:
         with (
-            mock.patch.object(permissions, "input_monitoring_state", return_value=PermissionState.DENIED),
+            mock.patch.object(
+                permissions, "input_monitoring_state", return_value=PermissionState.DENIED
+            ),
             mock.patch.object(permissions, "open_privacy_pane") as open_pane,
         ):
             permissions.request(Permission.INPUT_MONITORING)

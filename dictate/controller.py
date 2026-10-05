@@ -112,7 +112,7 @@ class AppController:
             try:
                 manager = self._model_manager()
                 available = manager.is_available()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - lifecycle boundary
                 self._fail("Could not check the speech model", exc)
                 return False
             if not available:
@@ -279,7 +279,7 @@ class AppController:
             self._service = service
             if service.start():
                 return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - lifecycle boundary
             self._fail("Vox Terminal could not start", exc)
             self._stop_service()
             return False

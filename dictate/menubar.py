@@ -111,12 +111,8 @@ class DictateMenuBar(rumps.App):
             "Reset Performance Data…", callback=self._clear_performance
         )
         self.settings_item = rumps.MenuItem("Settings…", callback=self._show_settings)
-        self.diagnostics_item = rumps.MenuItem(
-            "Run Diagnostics…", callback=self._show_diagnostics
-        )
-        self.permissions_item = rumps.MenuItem(
-            "Permissions…", callback=self._show_permissions
-        )
+        self.diagnostics_item = rumps.MenuItem("Run Diagnostics…", callback=self._show_diagnostics)
+        self.permissions_item = rumps.MenuItem("Permissions…", callback=self._show_permissions)
         self.download_item = rumps.MenuItem(
             "Download Speech Model…", callback=self._request_model_download
         )
@@ -194,7 +190,7 @@ class DictateMenuBar(rumps.App):
             return
         try:
             ok = self.service.start()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - UI boundary
             self._record_runtime_error("Could not start Vox Terminal", exc)
             return
         if not ok and getattr(self.service, "status", "error") != "model_missing":
@@ -230,8 +226,10 @@ class DictateMenuBar(rumps.App):
                 self._quit(self.quit_item)
         elif status == "error" and not self._error_prompt_shown:
             self._error_prompt_shown = True
-            message = self._runtime_error or getattr(self.service, "last_error", None) or (
-                "Vox Terminal needs attention. Run Diagnostics or open the logs for details."
+            message = (
+                self._runtime_error
+                or getattr(self.service, "last_error", None)
+                or ("Vox Terminal needs attention. Run Diagnostics or open the logs for details.")
             )
             if notify_instead_of_alert(self._ready_seen, previous):
                 rumps.notification(
@@ -257,7 +255,7 @@ class DictateMenuBar(rumps.App):
             else:
                 autostart.enable()
             self._refresh_login_item()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - UI boundary
             rumps.alert(
                 title="Vox Terminal",
                 message=f"Could not update Start at Login: {exc}",
@@ -267,7 +265,7 @@ class DictateMenuBar(rumps.App):
         if hasattr(self.service, "download_and_start"):
             try:
                 ok = self.service.download_and_start()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - UI boundary
                 self._record_runtime_error("Could not set up the speech model", exc)
                 return
             if not ok:
@@ -279,7 +277,7 @@ class DictateMenuBar(rumps.App):
             return
         try:
             updated = SettingsDialog(config).run()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - UI boundary
             rumps.alert(title="Vox Terminal", message=f"Could not open settings: {exc}")
             return
         if updated is None:
@@ -298,7 +296,7 @@ class DictateMenuBar(rumps.App):
                 AppHelper.callAfter(self._confirm_model_download, config)
                 return
             ok = self.service.apply_config(config)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - UI boundary
             # This method runs on a worker. Report through the status callback so
             # the alert is rendered later on the Cocoa main thread.
             self._record_runtime_error("Could not save settings", exc)
@@ -328,7 +326,7 @@ class DictateMenuBar(rumps.App):
     def _download_and_apply(self, config: object) -> None:
         try:
             ok = self.service.download_and_apply(config)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - UI boundary
             self._record_runtime_error("Could not set up the speech model", exc)
             return
         if not ok and getattr(self.service, "status", "error") not in {"stopped", "idle"}:
@@ -346,9 +344,7 @@ class DictateMenuBar(rumps.App):
             )
             return
         device_line = f"{'✓' if device_ok else '⚠︎'} {device_message}"
-        message = "\n\n".join(
-            [device_line, report.render(permission_target_description())]
-        )
+        message = "\n\n".join([device_line, report.render(permission_target_description())])
         self._show_permissions_report(
             report,
             False,
@@ -390,7 +386,7 @@ class DictateMenuBar(rumps.App):
             return None
         try:
             return progress()
-        except Exception:
+        except Exception:  # noqa: BLE001 - UI boundary
             logging.debug("Could not read download progress.", exc_info=True)
             return None
 
@@ -422,9 +418,7 @@ class DictateMenuBar(rumps.App):
     def _show_about(self, _sender: rumps.MenuItem) -> None:
         rumps.alert(
             title="Vox Terminal",
-            message=(
-                f"Version {__version__}\n\nLocal, offline dictation for Apple-Silicon Macs."
-            ),
+            message=(f"Version {__version__}\n\nLocal, offline dictation for Apple-Silicon Macs."),
         )
 
     def _rebuild_recent(self) -> None:
@@ -486,7 +480,7 @@ class DictateMenuBar(rumps.App):
     def _open_logs(self, _sender: rumps.MenuItem) -> None:
         try:
             DEFAULT_PATHS.logs.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["open", str(DEFAULT_PATHS.logs)], check=False)
+            subprocess.run(["/usr/bin/open", str(DEFAULT_PATHS.logs)], check=False)
         except OSError as exc:
             logging.exception("Could not open logs: %s", exc)
             rumps.alert(title="Vox Terminal", message=f"Could not open logs: {exc}")

@@ -225,9 +225,7 @@ def _populate_failure_links(root: _TrieNode) -> None:
     for child in root.children.values():
         child.failure = root
         child.matches = (child.terminal,) if child.terminal is not None else ()
-        child.open_end_matches = tuple(
-            rule for rule in child.matches if not rule.ends_with_word
-        )
+        child.open_end_matches = tuple(rule for rule in child.matches if not rule.ends_with_word)
         queue.append(child)
 
     while queue:
@@ -259,9 +257,7 @@ def _apply_replacements(text: str, root: _TrieNode) -> str:
         node = node.children.get(character, root)
         candidate_end = unit_end + 1
         original_end = ends[unit_end]
-        followed_by_word = (
-            original_end < len(text) and _is_word_character(text[original_end])
-        )
+        followed_by_word = original_end < len(text) and _is_word_character(text[original_end])
         candidates = node.open_end_matches if followed_by_word else node.matches
         for rule in candidates:
             unit_start = candidate_end - rule.normalized_length
@@ -337,14 +333,10 @@ def _has_valid_boundaries(
 ) -> bool:
     if rule.starts_with_word and start > 0 and _is_word_character(text[start - 1]):
         return False
-    return not (
-        rule.ends_with_word and end < len(text) and _is_word_character(text[end])
-    )
+    return not (rule.ends_with_word and end < len(text) and _is_word_character(text[end]))
 
 
 def _is_word_character(character: str) -> bool:
     return (
-        character.isalnum()
-        or character == "_"
-        or unicodedata.category(character).startswith("M")
+        character.isalnum() or character == "_" or unicodedata.category(character).startswith("M")
     )

@@ -67,14 +67,15 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-# BLE and S stay off: broad catches mark deliberate crash boundaries, and every
-# subprocess call uses a fixed argument list.
-select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "RET", "ARG", "PTH"]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "RET", "ARG", "PTH", "BLE", "S"]
+# Every subprocess call passes a fixed argument list without a shell; S603 flags
+# all of them regardless. Executables use absolute paths (S607 stays on).
+ignore = ["S603"]
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/*" = ["E402"]
 # Fakes mirror real signatures; postprocess tests deliberately use dotless ı.
-"tests/*" = ["E501", "ARG", "RUF001"]
+"tests/*" = ["E501", "ARG", "RUF001", "S101", "S603", "S607"]
 
 [tool.pyright]
 include = ["dictate"]

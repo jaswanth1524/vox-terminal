@@ -99,8 +99,7 @@ class ConfigTests(unittest.TestCase):
     def test_rejects_too_many_phrase_rules(self) -> None:
         config = AppConfig(
             replacement_rules=tuple(
-                PhraseRule(spoken=f"phrase {index}", output=str(index))
-                for index in range(101)
+                PhraseRule(spoken=f"phrase {index}", output=str(index)) for index in range(101)
             )
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -136,9 +135,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_spoken_phrase_limit_uses_canonical_normalized_length(self) -> None:
         decomposed_character = "e\N{COMBINING ACUTE ACCENT}"
-        repeats_at_limit = (
-            MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH // len(decomposed_character)
-        )
+        repeats_at_limit = MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH // len(decomposed_character)
         at_limit = PhraseRule(
             spoken=decomposed_character * repeats_at_limit,
             output="accepted",
@@ -174,7 +171,7 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.toml"
             path.write_text(
-                '\n'.join(
+                "\n".join(
                     [
                         'engine = "whisper"',
                         'custom_vocabulary = [" Claude Code ", "kubectl"]',

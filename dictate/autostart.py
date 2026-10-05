@@ -50,7 +50,7 @@ def _is_app_bundle() -> bool:
         from Foundation import NSBundle
 
         return str(NSBundle.mainBundle().bundlePath()).endswith(".app")
-    except Exception:
+    except Exception:  # noqa: BLE001 - PyObjC bundle lookup
         return False
 
 
@@ -78,7 +78,7 @@ def _call_service(service: Any, method_name: str) -> None:
 
 def _launchctl(action: str, *, check: bool) -> None:
     domain = f"gui/{os.getuid()}"
-    command = ["launchctl", action, domain]
+    command = ["/bin/launchctl", action, domain]
     if action == "bootstrap":
         command.append(str(DESTINATION_PATH))
     else:

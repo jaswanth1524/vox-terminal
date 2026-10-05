@@ -57,9 +57,7 @@ def build_worst_case_fixture() -> tuple[
     )
 
     near_miss = f"{shared_prefix}miss"
-    transcript = " ".join(
-        [near_miss] * BENCHMARK_NEAR_MISS_COUNT + [longest_rule.spoken]
-    )
+    transcript = " ".join([near_miss] * BENCHMARK_NEAR_MISS_COUNT + [longest_rule.spoken])
     return rules, macros, transcript, longest_rule.output
 
 

@@ -8,10 +8,7 @@ from dictate.lightweight_imports import install_whisper_timing_shims
 
 class LightweightImportTests(unittest.TestCase):
     def test_installs_identity_numba_decorator_for_disabled_timing_path(self) -> None:
-        originals = {
-            name: sys.modules.get(name)
-            for name in ("numba", "scipy", "scipy.signal")
-        }
+        originals = {name: sys.modules.get(name) for name in ("numba", "scipy", "scipy.signal")}
         try:
             install_whisper_timing_shims()
             import numba
@@ -29,10 +26,7 @@ class LightweightImportTests(unittest.TestCase):
                     sys.modules[name] = module
 
     def test_word_timing_stub_fails_closed_if_accidentally_enabled(self) -> None:
-        originals = {
-            name: sys.modules.get(name)
-            for name in ("numba", "scipy", "scipy.signal")
-        }
+        originals = {name: sys.modules.get(name) for name in ("numba", "scipy", "scipy.signal")}
         try:
             install_whisper_timing_shims()
             from scipy import signal

@@ -265,7 +265,7 @@ Common commands:
 
 ```sh
 make setup       # validate the Mac and synchronize uv.lock
-make lint        # run Ruff
+make lint        # run Ruff lint and format checks
 make typecheck   # run Pyright
 make test        # run deterministic unit tests
 make coverage    # run tests with the branch-coverage floor

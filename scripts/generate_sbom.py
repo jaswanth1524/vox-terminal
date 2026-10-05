@@ -47,19 +47,12 @@ def build_sbom(app: Path, analysis: Path) -> dict[str, object]:
     package_ids = {str(package["name"]): str(package["SPDXID"]) for package in packages}
     project_id = package_ids["vox-terminal"]
     fingerprint = hashlib.sha256(
-        "\n".join(
-            f"{package['name']}=={package['versionInfo']}" for package in packages
-        ).encode()
+        "\n".join(f"{package['name']}=={package['versionInfo']}" for package in packages).encode()
     ).hexdigest()[:16]
     project_version = next(
-        str(package["versionInfo"])
-        for package in packages
-        if package["name"] == "vox-terminal"
+        str(package["versionInfo"]) for package in packages if package["name"] == "vox-terminal"
     )
-    namespace = (
-        "https://github.com/jaswanth1524/vox-terminal/"
-        f"spdx/{project_version}/{fingerprint}"
-    )
+    namespace = f"https://github.com/jaswanth1524/vox-terminal/spdx/{project_version}/{fingerprint}"
     relationships = [
         {
             "spdxElementId": "SPDXRef-DOCUMENT",
@@ -156,9 +149,7 @@ def _package_record(name: str) -> dict[str, object]:
         "licenseConcluded": "NOASSERTION",
         "licenseDeclared": "NOASSERTION",
         "copyrightText": "NOASSERTION",
-        "primaryPackagePurpose": (
-            "APPLICATION" if canonical_name == "vox-terminal" else "LIBRARY"
-        ),
+        "primaryPackagePurpose": ("APPLICATION" if canonical_name == "vox-terminal" else "LIBRARY"),
         "externalRefs": [
             {
                 "referenceCategory": "PACKAGE-MANAGER",

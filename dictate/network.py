@@ -31,10 +31,7 @@ def is_provisioning_process(
 
     arguments = sys.argv if argv is None else argv
     environment = os.environ if environ is None else environ
-    return (
-        environment.get(PROVISIONING_ENV) == "1"
-        and PROVISIONING_FLAG in arguments
-    )
+    return environment.get(PROVISIONING_ENV) == "1" and PROVISIONING_FLAG in arguments
 
 
 def install_runtime_network_policy() -> bool:

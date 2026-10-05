@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 import sys
@@ -66,7 +67,7 @@ def resolve_cached_model(model_id: str) -> Path | None:
         return local_path.resolve()
     try:
         from huggingface_hub import snapshot_download
-    except Exception:
+    except Exception:  # noqa: BLE001 - huggingface_hub raises many types
         return None
     # Prefer the pinned commit, then any complete cached snapshot.
     for revision in dict.fromkeys((MODEL_REVISIONS.get(model_id), None)):
@@ -76,7 +77,8 @@ def resolve_cached_model(model_id: str) -> Path | None:
                 revision=revision,
                 local_files_only=True,
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - huggingface_hub raises many types
+            logging.debug("No cached snapshot for %s@%s.", model_id, revision, exc_info=True)
             continue
         return Path(snapshot)
     return None

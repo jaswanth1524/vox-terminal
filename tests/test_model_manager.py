@@ -200,9 +200,7 @@ class ModelManagerTests(unittest.TestCase):
         popen = mock.Mock(return_value=FakeProcess(returncode=0))
 
         with self.assertRaisesRegex(ModelProvisioningError, "not available"):
-            ModelManager(
-                "whisper", "example/model", "en", states.append, popen=popen
-            ).download()
+            ModelManager("whisper", "example/model", "en", states.append, popen=popen).download()
 
         popen.assert_called_once()
         self.assertEqual(states, [ModelState.DOWNLOADING, ModelState.ERROR])
@@ -213,9 +211,7 @@ class ModelManagerTests(unittest.TestCase):
         popen = mock.Mock(return_value=FakeProcess(returncode=1))
 
         with self.assertRaisesRegex(ModelProvisioningError, "exit status 1"):
-            ModelManager(
-                "whisper", "example/model", "en", states.append, popen=popen
-            ).download()
+            ModelManager("whisper", "example/model", "en", states.append, popen=popen).download()
 
         resolve.assert_not_called()
         self.assertEqual(states, [ModelState.DOWNLOADING, ModelState.ERROR])
@@ -248,7 +244,7 @@ class ModelManagerTests(unittest.TestCase):
         def download() -> None:
             try:
                 manager.download()
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 - capture for assertion
                 result.append(exc)
 
         worker = threading.Thread(target=download)
@@ -319,9 +315,7 @@ class ModelManagerTests(unittest.TestCase):
     ) -> None:
         provision_model("parakeet", PARAKEET, "en")
 
-        self.assertEqual(
-            snapshot_download.call_args.kwargs["revision"], MODEL_REVISIONS[PARAKEET]
-        )
+        self.assertEqual(snapshot_download.call_args.kwargs["revision"], MODEL_REVISIONS[PARAKEET])
 
     def tearDown(self) -> None:
         os.environ.pop(PROVISIONING_ENV, None)

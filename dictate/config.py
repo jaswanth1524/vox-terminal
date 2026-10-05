@@ -144,9 +144,7 @@ def _validate_phrase_rules(
         if not isinstance(rule.spoken, str) or not rule.spoken.strip():
             raise ValueError(f"{path}: {key} item {index} spoken must be a non-empty string")
         if "=>" in rule.spoken or "\n" in rule.spoken or "\r" in rule.spoken:
-            raise ValueError(
-                f"{path}: {key} item {index} spoken cannot contain '=>' or a newline"
-            )
+            raise ValueError(f"{path}: {key} item {index} spoken cannot contain '=>' or a newline")
         if not isinstance(rule.output, str) or not rule.output:
             raise ValueError(f"{path}: {key} item {index} output must be a non-empty string")
 
@@ -155,9 +153,7 @@ def _validate_phrase_rules(
             ignore_trailing_punctuation=ignore_trailing_punctuation,
         )
         if not any(character.isalnum() for character in normalized):
-            raise ValueError(
-                f"{path}: {key} item {index} spoken must contain a letter or number"
-            )
+            raise ValueError(f"{path}: {key} item {index} spoken must contain a letter or number")
         if len(normalized) > MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH:
             raise ValueError(
                 f"{path}: {key} item {index} spoken must be at most "
@@ -210,8 +206,7 @@ def load_config(path: Path = CONFIG_PATH, *, strict: bool = True) -> AppConfig:
 
     if "custom_vocabulary" in raw and isinstance(raw["custom_vocabulary"], list):
         raw["custom_vocabulary"] = tuple(
-            term.strip() if isinstance(term, str) else term
-            for term in raw["custom_vocabulary"]
+            term.strip() if isinstance(term, str) else term for term in raw["custom_vocabulary"]
         )
     for key in ("replacement_rules", "voice_macros"):
         if key in raw:
@@ -253,7 +248,7 @@ def recover_config(path: Path = CONFIG_PATH) -> tuple[AppConfig, str | None]:
 
     try:
         return load_config(path, strict=False), None
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - any load failure resets to defaults
         stamp = time.strftime("%Y%m%d-%H%M%S")
         backup_path = path.with_name(f"{path.name}.bad-{stamp}")
         try:
@@ -261,8 +256,7 @@ def recover_config(path: Path = CONFIG_PATH) -> tuple[AppConfig, str | None]:
         except OSError as move_error:
             logging.error("Could not set aside invalid config %s: %s", path, move_error)
             return AppConfig(), (
-                f"Settings could not be loaded ({exc}). Defaults are in use; fix or "
-                f"remove {path}."
+                f"Settings could not be loaded ({exc}). Defaults are in use; fix or remove {path}."
             )
         logging.error("Invalid config moved to %s: %s", backup_path, exc)
         return AppConfig(), (
@@ -296,8 +290,7 @@ def _validate_field_types(config: AppConfig, path: Path) -> None:
                 "none" if kind is type(None) else kind.__name__ for kind in expected
             )
             raise ValueError(
-                f"{path}: {config_field.name} must be {names}, "
-                f"not {type(value).__name__}"
+                f"{path}: {config_field.name} must be {names}, not {type(value).__name__}"
             )
 
 

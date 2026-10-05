@@ -16,9 +16,7 @@ OUTPUT = BUILD / "VoxTerminal.icns"
 def main() -> int:
     renderer = shutil.which("rsvg-convert")
     if renderer is None:
-        raise SystemExit(
-            "rsvg-convert is required to build the app icon (brew install librsvg)."
-        )
+        raise SystemExit("rsvg-convert is required to build the app icon (brew install librsvg).")
     BUILD.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [renderer, "-w", "1024", "-h", "1024", str(SOURCE), "-o", str(MASTER)],

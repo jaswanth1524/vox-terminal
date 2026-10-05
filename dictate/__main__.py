@@ -94,7 +94,7 @@ def main() -> int:
 
         try:
             provision_model(args.engine, args.model, args.language)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - CLI reports any failure as an exit code
             logging.error("Model download failed: %s", exc)
             return 1
         print("Model is available in the local cache.")
@@ -120,7 +120,7 @@ def main() -> int:
 
     try:
         config = load_config(strict=False)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - CLI reports any failure as an exit code
         logging.error("Configuration error: %s", exc)
         return 2
 
@@ -134,7 +134,7 @@ def main() -> int:
         )
         try:
             manager.download()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - CLI reports any failure as an exit code
             logging.error("Model download failed: %s", exc)
             return 1
         print("Model is available in the local cache.")
@@ -154,7 +154,7 @@ def main() -> int:
 
     try:
         controller = AppController()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - CLI reports any failure as an exit code
         logging.error("Configuration error: %s", exc)
         return 2
     try:
@@ -218,7 +218,6 @@ def _self_test() -> int:
         return 1
     print(f"Vox Terminal {__version__} app bundle self-test: OK")
     return 0
-
 
 
 if __name__ == "__main__":

@@ -82,7 +82,7 @@ def _iokit_function(name: str) -> Any:
 def microphone_state() -> PermissionState:
     try:
         status = int(_capture_device_class().authorizationStatusForMediaType_(_AV_MEDIA_TYPE_AUDIO))
-    except Exception:
+    except Exception:  # noqa: BLE001 - PyObjC/IOKit boundary
         logging.debug("Microphone permission check failed.", exc_info=True)
         return PermissionState.UNKNOWN
     return _AV_STATES.get(status, PermissionState.UNKNOWN)
@@ -96,7 +96,7 @@ def accessibility_state(*, prompt: bool = False) -> PermissionState:
         )
 
         trusted = AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: prompt})
-    except Exception:
+    except Exception:  # noqa: BLE001 - PyObjC/IOKit boundary
         logging.debug("Accessibility permission check failed.", exc_info=True)
         return PermissionState.UNKNOWN
     return PermissionState.GRANTED if trusted else PermissionState.DENIED
@@ -105,7 +105,7 @@ def accessibility_state(*, prompt: bool = False) -> PermissionState:
 def input_monitoring_state() -> PermissionState:
     try:
         status = int(_iokit_function("IOHIDCheckAccess")(_IOHID_REQUEST_TYPE_LISTEN_EVENT))
-    except Exception:
+    except Exception:  # noqa: BLE001 - PyObjC/IOKit boundary
         logging.debug("Input Monitoring permission check failed.", exc_info=True)
         return PermissionState.UNKNOWN
     return _HID_STATES.get(status, PermissionState.UNKNOWN)
@@ -168,10 +168,10 @@ def request(permission: Permission) -> None:
         elif input_monitoring_state() == PermissionState.NOT_DETERMINED:
             _iokit_function("IOHIDRequestAccess")(_IOHID_REQUEST_TYPE_LISTEN_EVENT)
             return
-    except Exception:
+    except Exception:  # noqa: BLE001 - PyObjC/IOKit boundary
         logging.debug("Permission request failed for %s.", permission, exc_info=True)
     open_privacy_pane(permission)
 
 
 def open_privacy_pane(permission: Permission) -> None:
-    subprocess.run(["open", PRIVACY_PANES[permission]], check=False)
+    subprocess.run(["/usr/bin/open", PRIVACY_PANES[permission]], check=False)

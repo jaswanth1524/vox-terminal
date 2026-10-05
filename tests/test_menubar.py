@@ -135,9 +135,7 @@ class MenuBarTests(unittest.TestCase):
 class MenuHelperTests(unittest.TestCase):
     def test_status_line_shows_download_percentage(self) -> None:
         self.assertEqual(status_line("idle"), "Status: Idle")
-        self.assertEqual(
-            status_line("downloading_model", 0.42), "Status: Downloading model (42%)"
-        )
+        self.assertEqual(status_line("downloading_model", 0.42), "Status: Downloading model (42%)")
         self.assertEqual(status_line("downloading_model"), "Status: Downloading model")
 
     def test_recent_entries_are_newest_first_and_capped(self) -> None:

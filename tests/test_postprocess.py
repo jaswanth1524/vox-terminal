@@ -87,9 +87,7 @@ class TranscriptPostprocessorTests(unittest.TestCase):
         self.assertEqual(processor.process("run cube control"), "run kubectl")
 
     def test_silence_filter_runs_before_rules(self) -> None:
-        processor = TranscriptPostprocessor(
-            voice_macros=(PhraseRule("thank you", "not silence"),)
-        )
+        processor = TranscriptPostprocessor(voice_macros=(PhraseRule("thank you", "not silence"),))
 
         self.assertEqual(processor.process("thank you"), "")
         self.assertEqual(processor.process("new paragraph", rms=0.0001), "")
@@ -102,16 +100,12 @@ class TranscriptPostprocessorTests(unittest.TestCase):
         self.assertEqual(processor.process("Use Café Tool"), "Use CAFÉ_TOOL")
 
     def test_unicode_casefold_expansion_maps_back_to_original_span(self) -> None:
-        processor = TranscriptPostprocessor(
-            replacement_rules=(PhraseRule("strasse", "street"),)
-        )
+        processor = TranscriptPostprocessor(replacement_rules=(PhraseRule("strasse", "street"),))
 
         self.assertEqual(processor.process("Die Straße ist offen"), "Die street ist offen")
 
     def test_dotted_and_dotless_i_do_not_crash_or_false_match(self) -> None:
-        processor = TranscriptPostprocessor(
-            replacement_rules=(PhraseRule("i", "LATIN_I"),)
-        )
+        processor = TranscriptPostprocessor(replacement_rules=(PhraseRule("i", "LATIN_I"),))
 
         self.assertEqual(processor.process("ı İ i"), "ı İ LATIN_I")
 
@@ -128,9 +122,7 @@ class TranscriptPostprocessorTests(unittest.TestCase):
         self.assertEqual(processor.process(decomposed_cafe), decomposed_cafe)
 
     def test_canonically_equivalent_phrase_matches(self) -> None:
-        processor = TranscriptPostprocessor(
-            replacement_rules=(PhraseRule("café", "COFFEE"),)
-        )
+        processor = TranscriptPostprocessor(replacement_rules=(PhraseRule("café", "COFFEE"),))
 
         self.assertEqual(
             processor.process("cafe\N{COMBINING ACUTE ACCENT}"),

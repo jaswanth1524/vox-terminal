@@ -13,7 +13,7 @@ Keep implementation out of the repository root except for standard entry points 
 ## Build, Test, and Development Commands
 
 - `make setup` validates macOS/arm64 and synchronizes `uv.lock` in frozen mode.
-- `make lint` runs Ruff without rewriting files; `make typecheck` runs Pyright.
+- `make lint` runs Ruff lint and format checks without rewriting files (`uv run --group dev ruff format .` fixes formatting); `make typecheck` runs Pyright.
 - `make test` runs the complete unit suite; `make coverage` adds the branch-coverage floor.
 - `make check` runs the offline source gates (lint, typecheck, coverage, `uv lock --check`); `make audit` scans locked dependencies online.
 - `make benchmark` runs the offline engine-promotion gate.

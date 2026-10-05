@@ -7,6 +7,7 @@ setup:
 
 lint:
 	uv run --frozen --group dev ruff check .
+	uv run --frozen --group dev ruff format --check .
 
 typecheck:
 	uv run --frozen --group dev pyright

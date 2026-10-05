@@ -77,6 +77,8 @@ def _key_for_title(choices: dict[str, str], title: str, label: str) -> str:
         if choice_title == title:
             return key
     raise ValueError(f"Unknown {label}: {title}")
+
+
 LANGUAGE_CHOICES = (
     (AUTO_LANGUAGE, "Auto-detect"),
     ("en", "English"),
@@ -140,23 +142,17 @@ def _decode_rule_output(value: str, field_name: str, line_number: int) -> str:
             index += 1
             continue
         if index + 1 >= len(value):
-            raise ValueError(
-                f"{field_name}, line {line_number}: dangling escape in output"
-            )
+            raise ValueError(f"{field_name}, line {line_number}: dangling escape in output")
         escaped = value[index + 1]
         if escaped == "u":
             digits = value[index + 2 : index + 6]
             if len(digits) != 4 or any(c not in "0123456789abcdefABCDEF" for c in digits):
-                raise ValueError(
-                    f"{field_name}, line {line_number}: \\u needs four hex digits"
-                )
+                raise ValueError(f"{field_name}, line {line_number}: \\u needs four hex digits")
             decoded.append(chr(int(digits, 16)))
             index += 6
             continue
         if escaped not in escapes:
-            raise ValueError(
-                f"{field_name}, line {line_number}: unsupported escape \\{escaped}"
-            )
+            raise ValueError(f"{field_name}, line {line_number}: unsupported escape \\{escaped}")
         decoded.append(escapes[escaped])
         index += 2
     return "".join(decoded)
@@ -172,8 +168,7 @@ def parse_phrase_rules(text: str, field_name: str) -> tuple[PhraseRule, ...]:
         spoken, delimiter, output = line.partition("=>")
         if not delimiter:
             raise ValueError(
-                f"{field_name}, line {line_number}: missing delimiter; "
-                "expected 'spoken => output'"
+                f"{field_name}, line {line_number}: missing delimiter; expected 'spoken => output'"
             )
         spoken = spoken.strip()
         # Whitespace around the editable syntax is presentation-only. Intentional
@@ -212,9 +207,7 @@ def format_phrase_rules(rules: tuple[PhraseRule, ...]) -> str:
             f"\\u{ord(character):04x}" if character in _LINE_BREAKS else character
             for character in output
         )
-        output = (
-            (r"\s" * leading_spaces) + output + (r"\s" * trailing_spaces)
-        )
+        output = (r"\s" * leading_spaces) + output + (r"\s" * trailing_spaces)
         lines.append(f"{rule.spoken} => {output}")
     return "\n".join(lines)
 
@@ -247,9 +240,7 @@ def config_from_form(config: AppConfig, form: SettingsForm) -> AppConfig:
     )
     if engine is None:
         raise ValueError(f"Unknown speech engine: {form.engine_title}")
-    vocabulary = tuple(
-        term.strip() for term in form.vocabulary.splitlines() if term.strip()
-    )
+    vocabulary = tuple(term.strip() for term in form.vocabulary.splitlines() if term.strip())
     updated = replace(
         config,
         engine=engine,
@@ -286,7 +277,7 @@ class _SettingsActions(NSObject):
     def save_(self, _sender: object) -> None:
         try:
             self.dialog.updated_config = self.dialog._read_config()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - show any validation error
             alert = NSAlert.alloc().init()
             alert.setMessageText_("Could not save settings")
             alert.setInformativeText_(str(exc))
@@ -455,13 +446,9 @@ class SettingsDialog:
             282,
             width=420,
         )
-        replacement_hint.setTextColor_(
-            replacement_hint.textColor().colorWithAlphaComponent_(0.65)
-        )
+        replacement_hint.setTextColor_(replacement_hint.textColor().colorWithAlphaComponent_(0.65))
         content.addSubview_(replacement_hint)
-        replacement_scroll = NSScrollView.alloc().initWithFrame_(
-            NSMakeRect(180, 194, 420, 80)
-        )
+        replacement_scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 194, 420, 80))
         replacement_scroll.setHasVerticalScroller_(True)
         self.replacements = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, 406, 80))
         self.replacements.setString_(format_phrase_rules(config.replacement_rules))
@@ -556,9 +543,7 @@ class SettingsDialog:
                 hotkey_title=str(self.hotkey.titleOfSelectedItem()),
                 language=language_code(str(self.language.titleOfSelectedItem())),
                 paste_mode_title=str(self.paste_mode.titleOfSelectedItem()),
-                input_device=input_device_from_title(
-                    str(self.input_device.titleOfSelectedItem())
-                ),
+                input_device=input_device_from_title(str(self.input_device.titleOfSelectedItem())),
                 sounds=bool(self.sounds.state()),
                 keep_microphone_open=bool(self.keep_microphone_open.state()),
                 restore_clipboard=bool(self.restore.state()),

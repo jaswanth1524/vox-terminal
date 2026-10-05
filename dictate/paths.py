@@ -12,9 +12,7 @@ class AppPaths:
     work. Logs use the conventional macOS user Library location.
     """
 
-    config: Path = field(
-        default_factory=lambda: Path("~/.config/dictate/config.toml").expanduser()
-    )
+    config: Path = field(default_factory=lambda: Path("~/.config/dictate/config.toml").expanduser())
     logs: Path = field(default_factory=lambda: Path("~/Library/Logs/Vox Terminal").expanduser())
     application_support: Path = field(
         default_factory=lambda: Path("~/Library/Application Support/Vox Terminal").expanduser()

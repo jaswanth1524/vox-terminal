@@ -55,7 +55,7 @@ class Pasteboard(Protocol):
 def accessibility_trusted() -> bool:
     try:
         from ApplicationServices import AXIsProcessTrusted
-    except Exception:
+    except Exception:  # noqa: BLE001 - PyObjC boundary
         # Without the framework the post itself is the only signal available.
         return True
     return bool(AXIsProcessTrusted())
@@ -142,9 +142,7 @@ class ClipboardInjector:
             pasteboard = self._get_pasteboard()
             previous = self._prepare_previous_clipboard(pasteboard)
             try:
-                written_change = pasteboard.write_text(
-                    text, transient=self.restore_clipboard
-                )
+                written_change = pasteboard.write_text(text, transient=self.restore_clipboard)
                 self._paste()
                 if self.restore_clipboard:
                     self._schedule_restore(original=previous, written_change=written_change)
@@ -166,9 +164,7 @@ class ClipboardInjector:
                 return self._original_clipboard
         return pasteboard.snapshot()
 
-    def _schedule_restore(
-        self, *, original: PasteboardSnapshot, written_change: int
-    ) -> None:
+    def _schedule_restore(self, *, original: PasteboardSnapshot, written_change: int) -> None:
         self._original_clipboard = original
 
         def restore() -> None:
@@ -264,7 +260,7 @@ def frontmost_pid() -> int | None:
         from AppKit import NSWorkspace
 
         app = NSWorkspace.sharedWorkspace().frontmostApplication()
-    except Exception:
+    except Exception:  # noqa: BLE001 - PyObjC boundary
         return None
     return int(app.processIdentifier()) if app is not None else None
 
