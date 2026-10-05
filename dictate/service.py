@@ -672,6 +672,7 @@ class DictateService:
     ) -> None:
         release_started_ns = release_started_ns or time.perf_counter_ns()
         finalized_ns = finalized_ns or release_started_ns
+        sample: LatencySample | None = None
         with self._transcribing:
             if self._shutdown.is_set():
                 # The engine may already be closed; never reload it from a stale job.
@@ -681,7 +682,7 @@ class DictateService:
                 if self._status != ServiceStatus.TRANSCRIBING and not self.recorder.is_recording:
                     self._set_status(ServiceStatus.TRANSCRIBING)
             try:
-                self._run_job(recording, release_started_ns, finalized_ns)
+                sample = self._run_job(recording, release_started_ns, finalized_ns)
             except InjectionError as exc:
                 logging.error("%s", exc)
                 self.last_error = str(exc)
@@ -692,20 +693,24 @@ class DictateService:
                 self._set_status(ServiceStatus.ERROR)
             finally:
                 self._settle_status()
+        if sample is not None:
+            # The fsync of the timing file happens after the model is released,
+            # so a queued recording is never held up by disk I/O.
+            self.latency_history.add(sample)
 
     def _run_job(
         self,
         recording: Recording,
         release_started_ns: int,
         finalized_ns: int,
-    ) -> None:
+    ) -> LatencySample | None:
         logging.info("Transcribing %.2fs of audio...", recording.duration_seconds)
         inference_started_ns = time.perf_counter_ns()
         transcript = self.transcriber.transcribe(recording.audio)
         inference_finished_ns = time.perf_counter_ns()
         if self.postprocessor.undo_requested(transcript):
             self.undo_last_insertion()
-            return
+            return None
         speech_detected = (
             voiced_seconds(
                 recording.audio,
@@ -722,7 +727,7 @@ class DictateService:
         )
         if not cleaned:
             logging.info("No speech detected; nothing pasted.")
-            return
+            return None
         postprocess_finished_ns = time.perf_counter_ns()
         # Record first so a failed paste never loses the transcript.
         self.history.add(cleaned)
@@ -740,7 +745,6 @@ class DictateService:
             paste_ms=(paste_finished_ns - postprocess_finished_ns) / 1_000_000,
             total_ms=(paste_finished_ns - release_started_ns) / 1_000_000,
         )
-        self.latency_history.add(sample)
         logging.info(
             "Latency engine=%s audio_ms=%.0f finalize_ms=%.1f inference_ms=%.1f "
             "postprocess_ms=%.1f paste_ms=%.1f total_ms=%.1f",
@@ -753,6 +757,7 @@ class DictateService:
             sample.total_ms,
         )
         logging.info("Pasted transcript (%d chars).", len(cleaned))
+        return sample
 
     def _settle_status(self) -> None:
         """Return to idle once no recording or queued transcription remains."""
@@ -800,6 +805,12 @@ class DictateService:
             logging.debug("afplay is unavailable; skipping sound.")
 
     def _warn_input_monitoring(self) -> None:
+        from .permissions import PermissionState, input_monitoring_state
+
+        if input_monitoring_state() == PermissionState.GRANTED:
+            # Just a quiet keyboard after launch, not a permission problem.
+            logging.debug("No keyboard events yet; Input Monitoring is granted.")
+            return
         logging.warning(
             "No keyboard events observed. If %s does not work, grant Input Monitoring to %s.",
             hotkey_title(self.config.hotkey),

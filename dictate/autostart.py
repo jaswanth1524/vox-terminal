@@ -10,10 +10,28 @@ LABEL = "com.user.dictate"
 DESTINATION_PATH = Path("~/Library/LaunchAgents").expanduser() / f"{LABEL}.plist"
 
 
+# SMAppServiceStatus values.
+_STATUS_ENABLED = 1
+_STATUS_REQUIRES_APPROVAL = 2
+LOGIN_ITEMS_SETTINGS = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+
+
 def is_enabled() -> bool:
     if _is_app_bundle():
-        return int(_main_app_service().status()) == 1
+        return int(_main_app_service().status()) == _STATUS_ENABLED
     return DESTINATION_PATH.exists()
+
+
+def requires_approval() -> bool:
+    """Registered, but waiting for the user to allow it in Login Items settings."""
+
+    if not _is_app_bundle():
+        return False
+    return int(_main_app_service().status()) == _STATUS_REQUIRES_APPROVAL
+
+
+def open_login_items_settings() -> None:
+    subprocess.run(["/usr/bin/open", LOGIN_ITEMS_SETTINGS], check=False)
 
 
 def enable() -> None:

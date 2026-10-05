@@ -732,6 +732,41 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(service.input_level(), 0.0)
         service.stop()
 
+    def test_quiet_keyboard_with_granted_permission_does_not_warn(self) -> None:
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+        with (
+            mock.patch("dictate.permissions.input_monitoring_state", return_value="granted"),
+            self.assertNoLogs(level="WARNING"),
+        ):
+            service._warn_input_monitoring()
+        with (
+            mock.patch("dictate.permissions.input_monitoring_state", return_value="denied"),
+            self.assertLogs(level="WARNING"),
+        ):
+            service._warn_input_monitoring()
+
+    def test_latency_is_persisted_after_the_model_lock_is_released(self) -> None:
+        held: list[bool] = []
+
+        class LockCheckingHistory:
+            def add(self, _sample: object) -> None:
+                held.append(service._transcribing.locked())
+
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+            latency_history=LockCheckingHistory(),  # type: ignore[arg-type]
+        )
+
+        service._transcribe_and_inject(_recording())
+
+        self.assertEqual(held, [False])
+
     def test_start_cue_plays_before_microphone_opens(self) -> None:
         events: list[str] = []
 

@@ -133,6 +133,24 @@ class MenuBarTests(unittest.TestCase):
         self.assertIn("load failed", menu._runtime_error or "")
 
 
+class LoginItemTests(unittest.TestCase):
+    @mock.patch("dictate.menubar.rumps.alert")
+    def test_pending_approval_opens_login_items_instead_of_toggling(self, alert: mock.Mock) -> None:
+        menu = SimpleNamespace(login_item=SimpleNamespace(state=0))
+        with (
+            mock.patch("dictate.menubar.autostart.requires_approval", return_value=True),
+            mock.patch("dictate.menubar.autostart.open_login_items_settings") as open_settings,
+            mock.patch("dictate.menubar.autostart.enable") as enable,
+        ):
+            DictateMenuBar._toggle_login(menu, None)  # type: ignore[arg-type]
+            DictateMenuBar._refresh_login_item(menu)  # type: ignore[arg-type]
+
+        open_settings.assert_called_once_with()
+        enable.assert_not_called()
+        alert.assert_called_once()
+        self.assertEqual(menu.login_item.state, -1)
+
+
 class LevelAndPreviewTests(unittest.TestCase):
     def test_level_timer_shows_bar_after_recording_icon(self) -> None:
         menu = SimpleNamespace(service=SimpleNamespace(input_level=lambda: 0.2), title="")

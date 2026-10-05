@@ -76,7 +76,9 @@ def clean_transcript(
     silence_rms_threshold: float = 0.002,
     speech_detected: bool | None = None,
 ) -> str:
-    if rms is not None and rms <= silence_rms_threshold:
+    # A long, mostly silent toggle recording can average below the threshold even
+    # though it contains real speech; only trust the average when no speech was found.
+    if rms is not None and rms <= silence_rms_threshold and not speech_detected:
         return ""
     if transcript is None:
         return ""

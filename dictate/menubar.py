@@ -256,10 +256,24 @@ class DictateMenuBar(rumps.App):
             self._runtime_error = None
 
     def _refresh_login_item(self) -> None:
-        self.login_item.state = 1 if autostart.is_enabled() else 0
+        # Mixed (-1) marks a login item macOS is still waiting for you to approve.
+        if autostart.requires_approval():
+            self.login_item.state = -1
+        else:
+            self.login_item.state = 1 if autostart.is_enabled() else 0
 
     def _toggle_login(self, _sender: rumps.MenuItem) -> None:
         try:
+            if autostart.requires_approval():
+                rumps.alert(
+                    title="Approve Vox Terminal",
+                    message=(
+                        "macOS is waiting for you to allow Vox Terminal under "
+                        "Login Items. System Settings will open now."
+                    ),
+                )
+                autostart.open_login_items_settings()
+                return
             if autostart.is_enabled():
                 autostart.disable()
             else:

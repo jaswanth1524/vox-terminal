@@ -136,6 +136,16 @@ class VadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reset"):
             vad.process(np.zeros(160, dtype=np.float32), sample_rate=8_000)
 
+    def test_soft_talker_does_not_ratchet_threshold_up(self) -> None:
+        vad = self.make_vad(silence_seconds=1.0)
+        vad.process(samples(0.1, 0.001), sample_rate=SAMPLE_RATE)
+        soft_speech_and_pauses = np.concatenate([samples(0.15, 0.0028), samples(0.1, 0.001)])
+        for _ in range(16):
+            vad.process(soft_speech_and_pauses, sample_rate=SAMPLE_RATE)
+
+        # Speech at 0.004 must still count as voiced after 4 s of quiet talking.
+        self.assertLess(vad.state().speech_threshold, 0.004)
+
 
 if __name__ == "__main__":
     unittest.main()

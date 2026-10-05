@@ -214,5 +214,11 @@ class SpeechAwareFilterTests(unittest.TestCase):
         self.assertEqual(voiced_seconds(np.zeros(10, dtype=np.float32), rate), 0.0)
 
 
+class QuietSpeechTests(unittest.TestCase):
+    def test_low_average_with_detected_speech_is_kept(self) -> None:
+        self.assertEqual(clean_transcript("ship it", rms=0.001, speech_detected=True), "ship it")
+        self.assertEqual(clean_transcript("ship it", rms=0.001), "")
+
+
 if __name__ == "__main__":
     unittest.main()

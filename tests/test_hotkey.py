@@ -72,6 +72,20 @@ class HotkeyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported hotkey"):
             HotkeyListener(HotkeyCallbacks(lambda: None, lambda: None), hotkey="caps_lock")
 
+    def test_missed_release_recovers_on_next_press(self) -> None:
+        events: list[str] = []
+        listener = HotkeyListener(
+            HotkeyCallbacks(lambda: events.append("press"), lambda: events.append("release"))
+        )
+        listener._handle_press(keyboard.Key.alt_r)
+        listener._handle_press(keyboard.Key.alt_r)  # immediate repeat: ignored
+        listener._last_key_event_at -= 5  # the key-up never arrived
+
+        with self.assertLogs(level="WARNING"):
+            listener._handle_press(keyboard.Key.alt_r)
+
+        self.assertEqual(events, ["press", "release", "press"])
+
 
 if __name__ == "__main__":
     unittest.main()

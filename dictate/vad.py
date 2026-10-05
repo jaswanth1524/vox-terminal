@@ -4,6 +4,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+# After calibration the noise floor rises this much slower than it falls.
+NOISE_RISE_FACTOR = 0.1
+
 
 @dataclass(frozen=True)
 class VadDecision:
@@ -183,7 +186,14 @@ class StreamingEnergyVad:
             weight = 1.0 / self._calibration_noise_frames
             self._noise_floor += weight * (rms - self._noise_floor)
         else:
-            self._noise_floor += self.noise_smoothing * (rms - self._noise_floor)
+            # Rise slowly, fall quickly: a room that gets steadily louder is still
+            # tracked within a few seconds, but brief soft speech just under the
+            # threshold barely moves the floor, so quiet talkers are not cut off
+            # by an early auto-stop.
+            rate = self.noise_smoothing
+            if rms > self._noise_floor:
+                rate *= NOISE_RISE_FACTOR
+            self._noise_floor += rate * (rms - self._noise_floor)
 
     def _current_threshold(self) -> float:
         return max(self.speech_rms_threshold, self._noise_floor * self.noise_multiplier)

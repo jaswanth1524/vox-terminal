@@ -53,6 +53,16 @@ class AutostartTests(unittest.TestCase):
         ):
             autostart.enable()
 
+    def test_reports_login_item_waiting_for_approval(self) -> None:
+        service = mock.Mock()
+        service.status.return_value = 2
+        with (
+            mock.patch.object(autostart, "_is_app_bundle", return_value=True),
+            mock.patch.object(autostart, "_main_app_service", return_value=service),
+        ):
+            self.assertTrue(autostart.requires_approval())
+            self.assertFalse(autostart.is_enabled())
+
 
 if __name__ == "__main__":
     unittest.main()

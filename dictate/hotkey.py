@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from pynput import keyboard
 
 Callback = Callable[[], None]
+# Key-repeat presses arrive every ~30-80 ms while a key is held. A fresh press
+# after a longer gap means the release was never delivered (sleep, Secure Input
+# in a password field, a crashed event tap), so the listener recovers instead of
+# ignoring the hotkey forever.
+MISSED_RELEASE_GAP_SECONDS = 1.0
 
 # Config value -> (pynput key, menu title). Right-hand modifiers and spare
 # function keys rarely collide with typing; Right Option does on layouts that
@@ -53,6 +59,7 @@ class HotkeyListener:
         self._listener: keyboard.Listener | None = None
         self._warning_timer: threading.Timer | None = None
         self._pressed = False
+        self._last_key_event_at = 0.0
         self._saw_event = threading.Event()
 
     def start(self) -> None:
@@ -83,8 +90,15 @@ class HotkeyListener:
         if key == keyboard.Key.esc and self.callbacks.on_cancel is not None:
             self._run_callback("cancel", self.callbacks.on_cancel)
             return
-        if key != self.key or self._pressed:
+        if key != self.key:
             return
+        now = time.monotonic()
+        previous, self._last_key_event_at = self._last_key_event_at, now
+        if self._pressed:
+            if now - previous < MISSED_RELEASE_GAP_SECONDS:
+                return  # key repeat while held
+            logging.warning("Hotkey release was missed; treating this as a new press.")
+            self._run_callback("release", self.callbacks.on_release)
         self._pressed = True
         self._run_callback("press", self.callbacks.on_press)
 

@@ -120,6 +120,21 @@ class EngineTests(unittest.TestCase):
 
         self.assertEqual(loads, ["local/parakeet"])
 
+    def test_long_clip_releases_mlx_cache(self) -> None:
+        backend = SimpleNamespace(preprocessor_config=SimpleNamespace(sample_rate=16_000))
+        engine = ParakeetEngine(
+            model="local/parakeet",
+            loader=lambda _model: backend,
+            transcribe_impl=lambda _loaded, _audio, _beam: "text",
+        )
+        engine.load()
+
+        with mock.patch("dictate.engines._clear_mlx_cache") as clear:
+            engine.transcribe(np.zeros(16_000 * 5, dtype=np.float32))
+            clear.assert_not_called()
+            engine.transcribe(np.zeros(16_000 * 40, dtype=np.float32))
+            clear.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

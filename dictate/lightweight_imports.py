@@ -23,9 +23,12 @@ def install_whisper_timing_shims() -> None:
     scipy = ModuleType("scipy")
     scipy.signal = signal  # type: ignore[attr-defined]
 
-    sys.modules["numba"] = numba
-    sys.modules["scipy"] = scipy
-    sys.modules["scipy.signal"] = signal
+    # Never shadow a real package something else already imported.
+    if "numba" not in sys.modules:
+        sys.modules["numba"] = numba
+    if "scipy" not in sys.modules:
+        sys.modules["scipy"] = scipy
+        sys.modules["scipy.signal"] = signal
 
 
 def _identity_jit(*args: Any, **_kwargs: Any) -> Any:

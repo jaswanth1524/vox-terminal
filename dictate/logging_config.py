@@ -22,9 +22,18 @@ def configure_logging(
     log_file: Path = DEFAULT_PATHS.log_file,
     *,
     foreground: bool = False,
+    to_file: bool = True,
 ) -> Path:
     """Configure durable app logging and optional terminal output."""
 
+    if not to_file:
+        logging.basicConfig(
+            level=logging.INFO,
+            format=LOG_FORMAT,
+            handlers=[logging.StreamHandler()],
+            force=True,
+        )
+        return log_file
     try:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         file_handler = _file_handler(log_file)

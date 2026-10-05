@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 import unittest
+from types import ModuleType
+from unittest import mock
 
 from dictate.lightweight_imports import install_whisper_timing_shims
 
@@ -39,6 +41,15 @@ class LightweightImportTests(unittest.TestCase):
                     sys.modules.pop(name, None)
                 else:
                     sys.modules[name] = module
+
+    def test_existing_modules_are_never_replaced(self) -> None:
+        real_scipy = ModuleType("scipy")
+        with mock.patch.dict(sys.modules, {"scipy": real_scipy}):
+            sys.modules.pop("numba", None)
+            install_whisper_timing_shims()
+
+            self.assertIs(sys.modules["scipy"], real_scipy)
+            self.assertIn("numba", sys.modules)
 
 
 if __name__ == "__main__":

@@ -76,6 +76,15 @@ class LoggingConfigTests(unittest.TestCase):
             self.assertEqual(selected, fallback_root / "Vox Terminal" / requested.name)
             self.assertTrue(selected.exists())
 
+    def test_stream_only_logging_creates_no_log_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_file = Path(temp_dir) / "logs" / "vox-terminal.log"
+
+            configure_logging(log_file, foreground=True, to_file=False)
+            logging.getLogger("test").warning("child output")
+
+            self.assertFalse(log_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

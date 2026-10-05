@@ -68,6 +68,19 @@ def _transcribe_parakeet_array(backend: Any, audio: np.ndarray, beam_size: int) 
     return str(results[0].text)
 
 
+# Clips longer than the largest warmed bucket (32 s at 16 kHz).
+LONG_CLIP_SAMPLES = 16_000 * 32
+
+
+def _clear_mlx_cache() -> None:
+    try:
+        import mlx.core as mx
+
+        mx.clear_cache()
+    except (ImportError, RuntimeError):
+        pass
+
+
 def _quantize_parakeet(backend: Any, bits: int) -> None:
     import mlx.core as mx
     import mlx.nn as nn
@@ -112,7 +125,11 @@ class ParakeetEngine:
         if self._closed:
             raise ModelUnavailableError("Parakeet engine was closed; call load() first.")
         self.load()
-        return self._transcribe_array(audio)
+        text = self._transcribe_array(audio)
+        if audio.size > LONG_CLIP_SAMPLES:
+            # Long clips leave large intermediate buffers in MLX's cache.
+            _clear_mlx_cache()
+        return text
 
     def open_preview(self) -> PreviewStream:
         """Start a streaming decode for the live preview.

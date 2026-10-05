@@ -80,7 +80,10 @@ def main() -> int:
             or args.download_model
             or args.provision_model
             or args.performance_audit
-        )
+        ),
+        # The download child's output is captured to model-download.log by the
+        # parent; writing the app log too would mean two processes rotating it.
+        to_file=not args.provision_model,
     )
 
     if args.provision_model:
