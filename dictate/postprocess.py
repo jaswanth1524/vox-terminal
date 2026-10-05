@@ -40,6 +40,8 @@ BUILTIN_VOICE_COMMANDS = (
     PhraseRule("semicolon", ";"),
 )
 
+# Spoken alone, these remove the previous dictation instead of inserting text.
+UNDO_COMMANDS = frozenset({"delete that", "scratch that", "undo that"})
 _COMMAND_TRAILING_PUNCTUATION = ".,!?"
 _LITERAL_PREFIX = re.compile(r"^(\S+)\s+(.+)$", re.DOTALL)
 
@@ -109,6 +111,14 @@ class TranscriptPostprocessor:
             if _contains_letter_or_number(normalized):
                 self._commands[normalized] = rule.output
         self._replacement_trie = _build_replacement_trie(replacement_rules)
+
+    def undo_requested(self, transcript: str | None) -> bool:
+        """True for "delete that" style commands, unless a user macro claims them."""
+
+        if not self.voice_commands_enabled or not transcript:
+            return False
+        normalized = _normalize_command(transcript)
+        return normalized in UNDO_COMMANDS and normalized not in self._commands
 
     def process(
         self,

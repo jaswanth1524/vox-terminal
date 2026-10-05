@@ -159,8 +159,8 @@ class ControllerTests(unittest.TestCase):
         transcriber = FakeTranscriber()
         injector = FakeInjector()
         with tempfile.TemporaryDirectory() as temp_dir, mock.patch(
-            "dictate.service.RightOptionHoldListener"
-        ):
+            "dictate.service.HotkeyListener"
+        ), mock.patch("dictate.service.frontmost_pid", return_value=None):
             controller = self._real_service_controller(temp_dir, transcriber, injector)
             self.assertTrue(controller.start())
             service = controller._service
@@ -177,8 +177,8 @@ class ControllerTests(unittest.TestCase):
     def test_engine_change_restarts_service(self) -> None:
         transcriber = FakeTranscriber()
         with tempfile.TemporaryDirectory() as temp_dir, mock.patch(
-            "dictate.service.RightOptionHoldListener"
-        ):
+            "dictate.service.HotkeyListener"
+        ), mock.patch("dictate.service.frontmost_pid", return_value=None):
             controller = self._real_service_controller(temp_dir, transcriber, FakeInjector())
             self.assertTrue(controller.start())
             first = controller._service

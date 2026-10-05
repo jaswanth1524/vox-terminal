@@ -17,6 +17,7 @@ from Quartz import (
 )
 
 V_KEY_CODE = 9
+DELETE_KEY_CODE = 51
 # CGEventKeyboardSetUnicodeString accepts at most 20 UTF-16 code units per event.
 MAX_UTF16_UNITS_PER_EVENT = 20
 # nspasteboard.org markers that ask clipboard managers not to record an entry.
@@ -252,5 +253,33 @@ class KeystrokeInjector:
         length = utf16_length(chunk)
         CGEventKeyboardSetUnicodeString(key_down, length, chunk)
         CGEventKeyboardSetUnicodeString(key_up, length, chunk)
+        CGEventPost(kCGHIDEventTap, key_down)
+        CGEventPost(kCGHIDEventTap, key_up)
+
+
+def frontmost_pid() -> int | None:
+    """Process id of the app receiving keystrokes, or None when unknown."""
+
+    try:
+        from AppKit import NSWorkspace
+
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+    except Exception:
+        return None
+    return int(app.processIdentifier()) if app is not None else None
+
+
+def delete_backward(count: int, *, trust_check: Callable[[], bool] = accessibility_trusted) -> None:
+    """Press Backspace ``count`` times in the focused app."""
+
+    if count <= 0:
+        return
+    if not trust_check():
+        raise InjectionError(ACCESSIBILITY_REQUIRED_MESSAGE)
+    for _ in range(count):
+        key_down = CGEventCreateKeyboardEvent(None, DELETE_KEY_CODE, True)
+        key_up = CGEventCreateKeyboardEvent(None, DELETE_KEY_CODE, False)
+        if key_down is None or key_up is None:
+            raise InjectionError("Quartz could not create keyboard events")
         CGEventPost(kCGHIDEventTap, key_down)
         CGEventPost(kCGHIDEventTap, key_up)

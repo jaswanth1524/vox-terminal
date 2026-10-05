@@ -169,6 +169,26 @@ class TranscriptPostprocessorTests(unittest.TestCase):
         self.assertEqual(processor.process("use c++ here"), "use long here")
 
 
+class UndoCommandTests(unittest.TestCase):
+    def test_recognizes_undo_phrases_only_when_commands_enabled(self) -> None:
+        processor = TranscriptPostprocessor()
+
+        self.assertTrue(processor.undo_requested("Delete that."))
+        self.assertTrue(processor.undo_requested("scratch that"))
+        self.assertFalse(processor.undo_requested("please delete that file"))
+        self.assertFalse(
+            TranscriptPostprocessor(voice_commands_enabled=False).undo_requested("delete that")
+        )
+
+    def test_user_macro_overrides_undo_phrase(self) -> None:
+        processor = TranscriptPostprocessor(
+            voice_macros=(PhraseRule("delete that", "rm -rf build"),)
+        )
+
+        self.assertFalse(processor.undo_requested("delete that"))
+        self.assertEqual(processor.process("delete that"), "rm -rf build")
+
+
 class SpeechAwareFilterTests(unittest.TestCase):
     def test_spoken_thanks_survives_when_speech_detected(self) -> None:
         self.assertEqual(clean_transcript("Thank you.", speech_detected=True), "Thank you.")

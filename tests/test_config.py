@@ -320,6 +320,22 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.mode, "toggle")
         self.assertIsNone(message)
 
+    def test_accepts_supported_hotkeys_and_hybrid_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text('hotkey = "f13"\nmode = "hybrid"\n', encoding="utf-8")
+
+            config = load_config(path)
+
+        self.assertEqual((config.hotkey, config.mode), ("f13", "hybrid"))
+
+    def test_rejects_unknown_hotkey(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text('hotkey = "caps_lock"', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "hotkey must be one of"):
+                load_config(path)
+
     def test_example_includes_phase_2_controls(self) -> None:
         example = as_toml(AppConfig())
         self.assertIn('mode = "hold"', example)

@@ -116,6 +116,13 @@ Vox Terminal runs in the menu bar and does not open a Dock window.
 4. Release **Right Option**; the icon changes to ⏳ while transcribing.
 5. The transcript is pasted and the icon returns to 🎙️.
 
+Press **Esc** while recording to discard the recording without transcribing it
+(the Esc key also reaches the focused app). Consecutive dictations into the same
+app within 30 seconds are joined with a space. Say **"delete that"** (or "scratch
+that") on its own, or choose **Undo Last Dictation**, to remove the previous
+dictation; undo only runs in the same app within a minute, and refuses
+multi-line text or emoji, where Backspace counts are unreliable.
+
 Menu-bar states:
 
 - 🎙️ Ready
@@ -196,9 +203,25 @@ The file carries a `config_version`. Keys written by a newer Vox Terminal are
 ignored with a log warning, and Settings keeps a `config.toml.bak` copy before
 rewriting such a file.
 
-`mode = "hold"` records while Right Option is held. With `mode = "toggle"`,
-press once to start and again to stop; streaming voice activity detection can
-also stop after trailing silence.
+`hotkey` selects the dictation key: `right_option` (default), `right_command`,
+`right_control`, `right_shift`, `f13`, `f14`, or `f15`. Choose another key if
+Right Option types accented characters on your keyboard layout.
+
+`mode = "hold"` records while the hotkey is held. With `mode = "toggle"`, press
+once to start and again to stop; streaming voice activity detection can also
+stop after trailing silence. `mode = "hybrid"` does both: a quick tap latches
+recording on (stopped by the next press or by silence), while holding the key
+behaves like hold mode.
+
+`input_device` picks a microphone by its macOS name; empty uses the system
+default. The device list is refreshed before every recording, so headsets that
+connect after launch are picked up. `keep_microphone_open = true` keeps the
+input stream running with a 0.3-second pre-roll so the first syllable is never
+clipped; macOS then shows its microphone indicator the whole time Vox Terminal
+runs. It is off by default. While the stream stays open the device list is not
+re-scanned, so a newly connected headset is used after the next Settings save or
+restart (or automatically if the open stream stops delivering audio), and the
+start sound can be audible in the recording.
 
 ### Voice commands and replacements
 
@@ -211,8 +234,8 @@ before a phrase to bypass commands and replacements, such as
 Replacement rules correct recognized phrases before they are pasted, for
 example `cube control` → `kubectl`. Custom voice macros also require a complete
 utterance and override built-in commands. Settings accepts one rule per line as
-`spoken => output`; use `\n`, `\s`, `\t`, and `\\` for newlines, spaces,
-tabs, and backslashes. Use `\s` when leading or trailing spaces must be preserved.
+`spoken => output`; use `\n`, `\r`, `\s`, `\t`, `\uXXXX`, and `\\` for
+newlines, carriage returns, spaces, tabs, other characters, and backslashes. Use `\s` when leading or trailing spaces must be preserved.
 Rules and macro output are stored locally as plaintext in the existing config
 file. Each list accepts up to 100 rules, with spoken phrases capped at 128
 canonical normalized characters to keep matching latency predictable. Spoken
@@ -220,7 +243,9 @@ phrases must contain at least one letter or number.
 
 ## Privacy and Offline Operation
 
-- Audio stays in memory and is never written to disk.
+- Audio stays in memory and is never written to disk. With
+  `keep_microphone_open` enabled, the last 0.3 seconds of microphone input are
+  continuously held in memory (and overwritten) between dictations.
 - Transcript history is process-local and is never uploaded.
 - Clipboard pasting briefly places the transcript on the pasteboard, marked
   transient and concealed so clipboard managers skip it, then restores every

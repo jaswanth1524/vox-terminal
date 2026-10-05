@@ -9,22 +9,46 @@ from pynput import keyboard
 
 Callback = Callable[[], None]
 
+# Config value -> (pynput key, menu title). Right-hand modifiers and spare
+# function keys rarely collide with typing; Right Option does on layouts that
+# use it for accented characters, so alternatives matter.
+HOTKEYS: dict[str, tuple[keyboard.Key, str]] = {
+    "right_option": (keyboard.Key.alt_r, "Right Option"),
+    "right_command": (keyboard.Key.cmd_r, "Right Command"),
+    "right_control": (keyboard.Key.ctrl_r, "Right Control"),
+    "right_shift": (keyboard.Key.shift_r, "Right Shift"),
+    "f13": (keyboard.Key.f13, "F13"),
+    "f14": (keyboard.Key.f14, "F14"),
+    "f15": (keyboard.Key.f15, "F15"),
+}
+
+
+def hotkey_title(name: str) -> str:
+    return HOTKEYS[name][1] if name in HOTKEYS else name
+
 
 @dataclass
 class HotkeyCallbacks:
     on_press: Callback
     on_release: Callback
     on_no_events: Callback | None = None
+    on_cancel: Callback | None = None
 
 
-class RightOptionHoldListener:
+class HotkeyListener:
+    """Report presses and releases of one configured key, plus Esc to cancel."""
+
     def __init__(
         self,
         callbacks: HotkeyCallbacks,
         *,
+        hotkey: str = "right_option",
         no_events_warning_seconds: float = 10.0,
     ) -> None:
+        if hotkey not in HOTKEYS:
+            raise ValueError(f"Unsupported hotkey: {hotkey}")
         self.callbacks = callbacks
+        self.key = HOTKEYS[hotkey][0]
         self.no_events_warning_seconds = no_events_warning_seconds
         self._listener: keyboard.Listener | None = None
         self._warning_timer: threading.Timer | None = None
@@ -56,14 +80,17 @@ class RightOptionHoldListener:
 
     def _handle_press(self, key: keyboard.Key | keyboard.KeyCode | None) -> None:
         self._saw_event.set()
-        if key != keyboard.Key.alt_r or self._pressed:
+        if key == keyboard.Key.esc and self.callbacks.on_cancel is not None:
+            self._run_callback("cancel", self.callbacks.on_cancel)
+            return
+        if key != self.key or self._pressed:
             return
         self._pressed = True
         self._run_callback("press", self.callbacks.on_press)
 
     def _handle_release(self, key: keyboard.Key | keyboard.KeyCode | None) -> None:
         self._saw_event.set()
-        if key != keyboard.Key.alt_r or not self._pressed:
+        if key != self.key or not self._pressed:
             return
         self._pressed = False
         self._run_callback("release", self.callbacks.on_release)

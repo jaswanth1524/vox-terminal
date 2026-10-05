@@ -16,11 +16,18 @@ from .network import install_runtime_network_policy
 install_runtime_network_policy()
 
 from .config import AppConfig, requires_engine_reload  # noqa: E402
+from .continuity import Insertion, spaced, undo_count  # noqa: E402
 from .doctor import permission_target_description  # noqa: E402
 from .engines import TranscriptionEngine, build_engine  # noqa: E402
 from .history import TranscriptHistory  # noqa: E402
-from .hotkey import HotkeyCallbacks, RightOptionHoldListener  # noqa: E402
-from .injector import InjectionError, TextInjector, build_injector  # noqa: E402
+from .hotkey import HotkeyCallbacks, HotkeyListener, hotkey_title  # noqa: E402
+from .injector import (  # noqa: E402
+    InjectionError,
+    TextInjector,
+    build_injector,
+    delete_backward,
+    frontmost_pid,
+)
 from .latency import LatencyHistory, LatencySample  # noqa: E402
 from .postprocess import TranscriptPostprocessor, voiced_seconds  # noqa: E402
 from .recorder import AudioCaptureError, Recorder, Recording  # noqa: E402
@@ -32,6 +39,9 @@ START_SOUND = "/System/Library/Sounds/Tink.aiff"
 STOP_SOUND = "/System/Library/Sounds/Pop.aiff"
 # A healthy input callback fires every ~10-30 ms; this long a gap means the device died.
 AUDIO_STALL_SECONDS = 2.0
+# In hybrid mode a press shorter than this latches recording on (tap); a longer
+# hold behaves like push-to-talk and stops on release.
+HYBRID_TAP_SECONDS = 0.3
 StatusCallback = Callable[[str], None]
 
 
@@ -57,7 +67,7 @@ class DictateService:
         postprocessor: TranscriptPostprocessor | None = None,
     ) -> None:
         self.config = config
-        self.recorder = recorder or Recorder(max_seconds=config.max_recording_seconds)
+        self.recorder = recorder or self._build_recorder(config)
         self.transcriber = transcriber or build_engine(config)
         self.injector = injector or build_injector(
             paste_mode=config.paste_mode,
@@ -81,18 +91,23 @@ class DictateService:
         self._state_lock = threading.RLock()
         self._recording_lock = threading.Lock()
         self._recording_generation = 0
+        self._press_started_at: float | None = None
         # Held while one transcription job runs; stop() waits on it before closing the model.
         self._transcribing = threading.Lock()
         self._jobs: queue.SimpleQueue[_TranscriptionJob | None] = queue.SimpleQueue()
         self._queued_jobs = 0
         self._worker: threading.Thread | None = None
         self._shutdown = threading.Event()
-        self._listener: RightOptionHoldListener | None = None
+        self._listener: HotkeyListener | None = None
         self._max_timer: threading.Timer | None = None
         self._vad_lock = threading.Lock()
         self._vad_stop_event: threading.Event | None = None
         self._vad_thread: threading.Thread | None = None
         self._sounds: dict[str, Any] = {}
+        # What the last dictation inserted and where, for spacing and undo.
+        self._last_insertion: Insertion | None = None
+        self._frontmost_pid: Callable[[], int | None] = frontmost_pid
+        self._delete_backward: Callable[[int], None] = delete_backward
         self.last_error: str | None = None
 
     @property
@@ -125,12 +140,14 @@ class DictateService:
             self._set_status(ServiceStatus.ERROR)
             return False
 
-        self._listener = RightOptionHoldListener(
+        self._listener = HotkeyListener(
             HotkeyCallbacks(
                 on_press=self._on_hotkey_press,
                 on_release=self._on_hotkey_release,
                 on_no_events=self._warn_input_monitoring,
-            )
+                on_cancel=self._cancel_recording,
+            ),
+            hotkey=self.config.hotkey,
         )
         try:
             self._listener.start()
@@ -140,6 +157,7 @@ class DictateService:
             self._set_status(ServiceStatus.ERROR)
             return False
 
+        self._open_persistent_microphone()
         self._set_status(ServiceStatus.IDLE)
         logging.info("Vox Terminal is ready. Hotkey mode: %s.", self.config.mode)
         return True
@@ -150,7 +168,7 @@ class DictateService:
             return 1
         try:
             while not self._shutdown.is_set():
-                time.sleep(0.25)
+                _run_main_loop_for(0.25)
         except KeyboardInterrupt:
             self._shutdown.set()
         finally:
@@ -173,6 +191,12 @@ class DictateService:
                     self.recorder.stop()
                 except Exception as exc:
                     logging.warning("Could not stop active recording: %s", exc)
+            close = getattr(self.recorder, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception as exc:
+                    logging.warning("Could not close audio input: %s", exc)
         # Wake the worker so it exits; queued jobs are dropped after shutdown.
         self._jobs.put(None)
         with self._transcribing:
@@ -225,12 +249,64 @@ class DictateService:
                         min_speech_seconds=config.vad_min_speech_seconds,
                         speech_rms_threshold=config.silence_rms_threshold,
                     )
-            if (
-                old.max_recording_seconds != config.max_recording_seconds
-                and not self.recorder.is_recording
-            ):
-                self.recorder = Recorder(max_seconds=config.max_recording_seconds)
+            recorder_changed = (
+                old.max_recording_seconds,
+                old.input_device,
+                old.keep_microphone_open,
+            ) != (
+                config.max_recording_seconds,
+                config.input_device,
+                config.keep_microphone_open,
+            )
+            if recorder_changed and not self.recorder.is_recording:
+                close = getattr(self.recorder, "close", None)
+                if close is not None:
+                    close()
+                self.recorder = self._build_recorder(config)
+                self._open_persistent_microphone()
         logging.info("Applied settings without reloading the model.")
+
+    def undo_last_insertion(self) -> bool:
+        """Remove the previous dictation with Backspace when that is provably safe."""
+
+        count, reason = undo_count(
+            self._last_insertion, self._frontmost_pid(), time.monotonic()
+        )
+        if count is None:
+            logging.info("Undo refused: %s", reason)
+            self.last_error = reason
+            self._set_status(ServiceStatus.ERROR)
+            return False
+        try:
+            self._delete_backward(count)
+        except InjectionError as exc:
+            logging.error("%s", exc)
+            self.last_error = str(exc)
+            self._set_status(ServiceStatus.ERROR)
+            return False
+        self._last_insertion = None
+        logging.info("Removed the last dictation (%d characters).", count)
+        return True
+
+    @staticmethod
+    def _build_recorder(config: AppConfig) -> Recorder:
+        return Recorder(
+            max_seconds=config.max_recording_seconds,
+            device=config.input_device,
+            persistent=config.keep_microphone_open,
+        )
+
+    def _open_persistent_microphone(self) -> None:
+        if not self.config.keep_microphone_open:
+            return
+        open_stream = getattr(self.recorder, "open", None)
+        if open_stream is None:
+            return
+        try:
+            open_stream()
+        except AudioCaptureError as exc:
+            # Not fatal: the first recording retries opening the stream.
+            logging.warning("Could not keep the microphone open: %s", exc)
 
     def paste_text(self, text: str) -> None:
         """Paste an earlier transcript again through the configured injector."""
@@ -263,14 +339,46 @@ class DictateService:
         signal.signal(signal.SIGTERM, handle_signal)
 
     def _on_hotkey_press(self) -> None:
-        if self.config.mode == "toggle" and self.recorder.is_recording:
+        if self.config.mode in {"toggle", "hybrid"} and self.recorder.is_recording:
+            self._press_started_at = None
             self._finish_recording("toggle stop")
             return
+        self._press_started_at = time.monotonic()
         self._begin_recording()
 
     def _on_hotkey_release(self) -> None:
         if self.config.mode == "hold":
             self._finish_recording("hotkey release")
+            return
+        if self.config.mode != "hybrid" or self._press_started_at is None:
+            return
+        held = time.monotonic() - self._press_started_at
+        self._press_started_at = None
+        if held >= HYBRID_TAP_SECONDS:
+            self._finish_recording("hotkey release")
+            return
+        # A tap latches recording on; the next press or trailing silence stops it.
+        with self._recording_lock:
+            if self.recorder.is_recording:
+                self._start_vad_monitor(self._recording_generation, latched=True)
+
+    def _cancel_recording(self) -> None:
+        """Esc: stop and discard the current recording without transcribing it."""
+
+        with self._recording_lock:
+            if not self.recorder.is_recording:
+                return
+            try:
+                self.recorder.stop()
+            except Exception:
+                logging.exception("Could not stop cancelled recording.")
+            finally:
+                self._cancel_max_timer()
+                vad_thread = self._detach_vad_monitor()
+        self._join_vad_monitor(vad_thread)
+        self._press_started_at = None
+        logging.info("Recording cancelled.")
+        self._settle_status()
 
     def _begin_recording(self) -> None:
         if self._shutdown.is_set():
@@ -392,9 +500,12 @@ class DictateService:
         logging.info("Recording reached %ss cap.", self.config.max_recording_seconds)
         self._finish_recording("maximum duration", generation)
 
-    def _start_vad_monitor(self, generation: int | None = None) -> None:
+    def _start_vad_monitor(self, generation: int | None = None, *, latched: bool = False) -> None:
         self._stop_vad_monitor()
-        if self.config.mode != "toggle" or not self.config.vad_auto_stop:
+        if not self.config.vad_auto_stop:
+            return
+        # Hold mode stops on release; hybrid only auto-stops once a tap latched it.
+        if self.config.mode == "hold" or (self.config.mode == "hybrid" and not latched):
             return
         # A fresh event per recording: a late thread can never be revived.
         stop_event = threading.Event()
@@ -508,6 +619,9 @@ class DictateService:
         inference_started_ns = time.perf_counter_ns()
         transcript = self.transcriber.transcribe(recording.audio)
         inference_finished_ns = time.perf_counter_ns()
+        if self.postprocessor.undo_requested(transcript):
+            self.undo_last_insertion()
+            return
         speech_detected = (
             voiced_seconds(
                 recording.audio,
@@ -528,7 +642,10 @@ class DictateService:
         postprocess_finished_ns = time.perf_counter_ns()
         # Record first so a failed paste never loses the transcript.
         self.history.add(cleaned)
-        self.injector.inject(cleaned)
+        pid = self._frontmost_pid()
+        inserted = spaced(cleaned, self._last_insertion, pid, time.monotonic())
+        self.injector.inject(inserted)
+        self._last_insertion = Insertion(inserted, pid, time.monotonic())
         paste_finished_ns = time.perf_counter_ns()
         sample = LatencySample(
             engine=getattr(self.transcriber, "name", self.config.engine),
@@ -600,8 +717,9 @@ class DictateService:
 
     def _warn_input_monitoring(self) -> None:
         logging.warning(
-            "No keyboard events observed. If Right Option does not work, grant "
+            "No keyboard events observed. If %s does not work, grant "
             "Input Monitoring to %s.",
+            hotkey_title(self.config.hotkey),
             permission_target_description(),
         )
 
@@ -617,3 +735,19 @@ class DictateService:
                 # Status rendering must never terminate a hotkey, VAD, or
                 # transcription worker.
                 logging.exception("Status callback failed for state %s", status)
+
+
+def _run_main_loop_for(seconds: float) -> None:
+    """Wait while letting AppKit deliver notifications.
+
+    Without a running main run loop, NSWorkspace never learns that another app
+    came to the front, so frontmost-app checks for spacing and undo would go
+    stale in the foreground ``--no-menubar`` service.
+    """
+
+    try:
+        from Foundation import NSDate, NSRunLoop
+
+        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(seconds))
+    except ImportError:
+        time.sleep(seconds)

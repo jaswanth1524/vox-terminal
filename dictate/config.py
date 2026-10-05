@@ -18,6 +18,16 @@ CONFIG_PATH = DEFAULT_PATHS.config
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 DEFAULT_PARAKEET_BEAM_SIZE = 2
+# Mirrors dictate.hotkey.HOTKEYS without importing pynput into config loading.
+SUPPORTED_HOTKEYS = (
+    "right_option",
+    "right_command",
+    "right_control",
+    "right_shift",
+    "f13",
+    "f14",
+    "f15",
+)
 # Bump when a key is renamed or reinterpreted, and register a step in _MIGRATIONS.
 CONFIG_VERSION = 1
 MAX_PHRASE_RULES = 100
@@ -43,6 +53,11 @@ class AppConfig:
     language: str = "en"
     sounds: bool = True
     paste_mode: str = "clipboard"
+    # Input device name from macOS Sound settings; empty uses the system default.
+    input_device: str = ""
+    # Opt-in: keep the input stream open for a 0.3 s pre-roll so the first
+    # syllable is never clipped. macOS shows the microphone indicator meanwhile.
+    keep_microphone_open: bool = False
     restore_clipboard: bool = True
     min_recording_ms: int = 300
     max_recording_seconds: int = 120
@@ -290,14 +305,14 @@ def validate_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
     _validate_field_types(config, path)
     if config.engine not in {"whisper", "parakeet"}:
         raise ValueError(f"{path}: engine must be 'whisper' or 'parakeet'")
-    if config.hotkey != "right_option":
-        raise ValueError(f"{path}: only hotkey = 'right_option' is supported")
+    if config.hotkey not in SUPPORTED_HOTKEYS:
+        raise ValueError(f"{path}: hotkey must be one of {', '.join(SUPPORTED_HOTKEYS)}")
     if config.parakeet_beam_size < 1 or config.parakeet_beam_size > 5:
         raise ValueError(f"{path}: parakeet_beam_size must be between 1 and 5")
     if config.parakeet_quantization_bits not in {0, 3, 4, 8}:
         raise ValueError(f"{path}: parakeet_quantization_bits must be 0, 3, 4, or 8")
-    if config.mode not in {"hold", "toggle"}:
-        raise ValueError(f"{path}: mode must be 'hold' or 'toggle'")
+    if config.mode not in {"hold", "toggle", "hybrid"}:
+        raise ValueError(f"{path}: mode must be 'hold', 'toggle', or 'hybrid'")
     if config.paste_mode not in {"clipboard", "keystroke"}:
         raise ValueError(f"{path}: paste_mode must be 'clipboard' or 'keystroke'")
     if config.min_recording_ms < 0:

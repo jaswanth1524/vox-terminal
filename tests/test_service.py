@@ -146,6 +146,12 @@ class FakeVadAutoStop:
 
 
 class ServiceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Never consult the real frontmost app; spacing and undo tests opt in.
+        patcher = mock.patch("dictate.service.frontmost_pid", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_toggle_press_starts_then_stops(self) -> None:
         recorder = FakeRecorder(duration=0.1)
         service = DictateService(
@@ -462,6 +468,164 @@ class ServiceTests(unittest.TestCase):
 
         self.assertEqual(service.status, "error")
 
+    def test_hybrid_tap_latches_until_next_press(self) -> None:
+        recorder = LoudRecorder(duration=1.0)
+        service = DictateService(
+            AppConfig(mode="hybrid", sounds=False, vad_auto_stop=False),
+            recorder=recorder,  # type: ignore[arg-type]
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+
+        service._on_hotkey_press()
+        service._on_hotkey_release()  # immediate release: a tap
+        self.assertTrue(recorder.is_recording)
+
+        service._on_hotkey_press()
+        self.assertFalse(recorder.is_recording)
+        self.assertEqual(recorder.starts, 1)
+        service.stop()
+
+    def test_hybrid_hold_stops_on_release(self) -> None:
+        recorder = LoudRecorder(duration=1.0)
+        service = DictateService(
+            AppConfig(mode="hybrid", sounds=False),
+            recorder=recorder,  # type: ignore[arg-type]
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+
+        service._on_hotkey_press()
+        service._press_started_at = time.monotonic() - 1.0  # held for a second
+        service._on_hotkey_release()
+
+        self.assertFalse(recorder.is_recording)
+        service.stop()
+
+    def test_hybrid_tap_starts_vad_auto_stop(self) -> None:
+        service = DictateService(
+            AppConfig(mode="hybrid", sounds=False, vad_poll_seconds=60),
+            recorder=LoudRecorder(duration=1.0),  # type: ignore[arg-type]
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+            vad_auto_stop=FakeVadAutoStop(should_stop=False),  # type: ignore[arg-type]
+        )
+
+        service._on_hotkey_press()
+        self.assertIsNone(service._vad_thread)
+        service._on_hotkey_release()
+
+        self.assertIsNotNone(service._vad_thread)
+        service.stop()
+
+    def test_escape_discards_recording_without_transcribing(self) -> None:
+        recorder = LoudRecorder(duration=1.0)
+        transcriber = FakeTranscriber()
+        service = DictateService(
+            AppConfig(mode="toggle", sounds=False, vad_auto_stop=False),
+            recorder=recorder,  # type: ignore[arg-type]
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+
+        service._on_hotkey_press()
+        service._cancel_recording()
+        service._cancel_recording()  # Esc while idle is a no-op
+
+        self.assertFalse(recorder.is_recording)
+        self.assertEqual(recorder.stops, 1)
+        self.assertIsNone(service._worker)
+        self.assertEqual(transcriber.calls, 0)
+        self.assertEqual(service.status, "idle")
+        service.stop()
+
+    def test_consecutive_dictations_in_same_app_are_space_joined(self) -> None:
+        transcriber = FakeTranscriber()
+        texts = iter(["First part.", "Second part"])
+        transcriber.transcribe = lambda _audio: next(texts)
+        injector = FakeInjector()
+        history = TranscriptHistory(max_size=5)
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=injector,
+            history=history,
+        )
+        service._frontmost_pid = lambda: 42
+
+        service._transcribe_and_inject(_recording())
+        service._transcribe_and_inject(_recording())
+
+        self.assertEqual(injector.injected, ["First part.", " Second part"])
+        self.assertEqual([e.text for e in history.entries()], ["Second part", "First part."])
+
+    def test_delete_that_removes_previous_dictation(self) -> None:
+        transcriber = FakeTranscriber()
+        texts = iter(["Hello there", "Delete that."])
+        transcriber.transcribe = lambda _audio: next(texts)
+        injector = FakeInjector()
+        deleted: list[int] = []
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=injector,
+        )
+        service._frontmost_pid = lambda: 42
+        service._delete_backward = deleted.append
+
+        service._transcribe_and_inject(_recording())
+        service._transcribe_and_inject(_recording())
+
+        self.assertEqual(injector.injected, ["Hello there"])
+        self.assertEqual(deleted, [11])
+        self.assertIsNone(service._last_insertion)
+        self.assertEqual(service.status, "idle")
+
+    def test_undo_in_another_app_is_refused(self) -> None:
+        injector = FakeInjector()
+        deleted: list[int] = []
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=injector,
+        )
+        pids = iter([42, 99])
+        service._frontmost_pid = lambda: next(pids)
+        service._delete_backward = deleted.append
+        service._transcribe_and_inject(_recording())
+
+        self.assertFalse(service.undo_last_insertion())
+
+        self.assertEqual(deleted, [])
+        self.assertEqual(service.status, "error")
+        self.assertIn("only in the app", service.last_error or "")
+
+    def test_keep_microphone_open_opens_on_start_and_closes_on_stop(self) -> None:
+        class PersistentRecorder(FakeRecorder):
+            def __init__(self) -> None:
+                super().__init__()
+                self.opens = 0
+                self.closes = 0
+
+            def open(self) -> None:
+                self.opens += 1
+
+            def close(self) -> None:
+                self.closes += 1
+
+        recorder = PersistentRecorder()
+        service = DictateService(
+            AppConfig(sounds=False, keep_microphone_open=True),
+            recorder=recorder,  # type: ignore[arg-type]
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+        with mock.patch("dictate.service.HotkeyListener"):
+            self.assertTrue(service.start())
+        service.stop()
+
+        self.assertEqual((recorder.opens, recorder.closes), (1, 1))
+
     def test_start_cue_plays_before_microphone_opens(self) -> None:
         events: list[str] = []
 
@@ -628,7 +792,7 @@ class ServiceTests(unittest.TestCase):
         listener.return_value.start.side_effect = RuntimeError("input monitoring denied")
 
         with (
-            mock.patch("dictate.service.RightOptionHoldListener", listener),
+            mock.patch("dictate.service.HotkeyListener", listener),
             self.assertLogs(level="ERROR"),
         ):
             self.assertFalse(service.start())

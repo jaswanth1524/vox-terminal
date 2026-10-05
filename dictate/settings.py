@@ -23,12 +23,60 @@ from AppKit import (
 from Foundation import NSObject
 
 from .config import AppConfig, PhraseRule, validate_config
+from .recorder import input_device_names
 
 ENGINE_TITLES = {
     "parakeet": "Parakeet — Fast English",
     "whisper": "Whisper — Multilingual",
 }
+# Titles mirror dictate.hotkey.HOTKEYS; kept here so Settings never imports pynput.
+HOTKEY_TITLES = {
+    "right_option": "Right Option",
+    "right_command": "Right Command",
+    "right_control": "Right Control",
+    "right_shift": "Right Shift",
+    "f13": "F13",
+    "f14": "F14",
+    "f15": "F15",
+}
+MODE_TITLES = {
+    "hold": "Hold to talk",
+    "toggle": "Press to start/stop",
+    "hybrid": "Tap to latch, hold to talk",
+}
+DEFAULT_INPUT_TITLE = "System default microphone"
+_DISCONNECTED_SUFFIX = " (not connected)"
+
+
+def input_device_title(name: str, available: list[str]) -> str:
+    if not name:
+        return DEFAULT_INPUT_TITLE
+    return name if name in available else name + _DISCONNECTED_SUFFIX
+
+
+def input_device_titles(current: str, available: list[str]) -> list[str]:
+    """Popup titles; a saved device that is unplugged stays selectable."""
+
+    titles = [DEFAULT_INPUT_TITLE, *available]
+    if current and current not in available:
+        titles.append(current + _DISCONNECTED_SUFFIX)
+    return titles
+
+
+def input_device_from_title(title: str) -> str:
+    if title == DEFAULT_INPUT_TITLE:
+        return ""
+    return title.removesuffix(_DISCONNECTED_SUFFIX)
+
+
 AUTO_LANGUAGE = "auto"
+
+
+def _key_for_title(choices: dict[str, str], title: str, label: str) -> str:
+    for key, choice_title in choices.items():
+        if choice_title == title:
+            return key
+    raise ValueError(f"Unknown {label}: {title}")
 LANGUAGE_CHOICES = (
     (AUTO_LANGUAGE, "Auto-detect"),
     ("en", "English"),
@@ -76,10 +124,15 @@ def engine_uses_language(engine: str) -> bool:
     return engine == "whisper"
 
 
+# Characters str.splitlines() treats as line breaks besides \n; the editor must
+# escape them or a rule would be split across lines on the next save.
+_LINE_BREAKS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
+
 def _decode_rule_output(value: str, field_name: str, line_number: int) -> str:
     decoded: list[str] = []
     index = 0
-    escapes = {"n": "\n", "s": " ", "t": "\t", "\\": "\\"}
+    escapes = {"n": "\n", "r": "\r", "s": " ", "t": "\t", "\\": "\\"}
     while index < len(value):
         character = value[index]
         if character != "\\":
@@ -91,6 +144,15 @@ def _decode_rule_output(value: str, field_name: str, line_number: int) -> str:
                 f"{field_name}, line {line_number}: dangling escape in output"
             )
         escaped = value[index + 1]
+        if escaped == "u":
+            digits = value[index + 2 : index + 6]
+            if len(digits) != 4 or any(c not in "0123456789abcdefABCDEF" for c in digits):
+                raise ValueError(
+                    f"{field_name}, line {line_number}: \\u needs four hex digits"
+                )
+            decoded.append(chr(int(digits, 16)))
+            index += 6
+            continue
         if escaped not in escapes:
             raise ValueError(
                 f"{field_name}, line {line_number}: unsupported escape \\{escaped}"
@@ -141,7 +203,14 @@ def format_phrase_rules(rules: tuple[PhraseRule, ...]) -> str:
         core_end = len(rule.output) - trailing_spaces if trailing_spaces else None
         output = rule.output[leading_spaces:core_end]
         output = (
-            output.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
+            output.replace("\\", "\\\\")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        )
+        output = "".join(
+            f"\\u{ord(character):04x}" if character in _LINE_BREAKS else character
+            for character in output
         )
         output = (
             (r"\s" * leading_spaces) + output + (r"\s" * trailing_spaces)
@@ -156,9 +225,12 @@ class SettingsForm:
 
     engine_title: str
     mode_title: str
+    hotkey_title: str
     language: str
     paste_mode_title: str
+    input_device: str
     sounds: bool
+    keep_microphone_open: bool
     restore_clipboard: bool
     voice_commands_enabled: bool
     vocabulary: str
@@ -181,10 +253,13 @@ def config_from_form(config: AppConfig, form: SettingsForm) -> AppConfig:
     updated = replace(
         config,
         engine=engine,
-        mode=form.mode_title.lower(),
+        mode=_key_for_title(MODE_TITLES, form.mode_title, "recording mode"),
+        hotkey=_key_for_title(HOTKEY_TITLES, form.hotkey_title, "hotkey"),
         language=form.language.strip() or "en",
         paste_mode=form.paste_mode_title.lower(),
+        input_device=form.input_device,
         sounds=form.sounds,
+        keep_microphone_open=form.keep_microphone_open,
         restore_clipboard=form.restore_clipboard,
         custom_vocabulary=vocabulary,
         voice_commands_enabled=form.voice_commands_enabled,
@@ -296,12 +371,18 @@ class SettingsDialog:
         self.engine.selectItemWithTitle_(ENGINE_TITLES[config.engine])
         content.addSubview_(self.engine)
 
-        content.addSubview_(_label("Recording mode", 24, 580))
-        self.mode = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(180, 580, 420, 26), False
+        content.addSubview_(_label("Hotkey and mode", 24, 580))
+        self.hotkey = NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            NSMakeRect(180, 580, 205, 26), False
         )
-        self.mode.addItemsWithTitles_(["Hold", "Toggle"])
-        self.mode.selectItemWithTitle_(config.mode.title())
+        self.hotkey.addItemsWithTitles_(list(HOTKEY_TITLES.values()))
+        self.hotkey.selectItemWithTitle_(HOTKEY_TITLES.get(config.hotkey, config.hotkey))
+        content.addSubview_(self.hotkey)
+        self.mode = NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            NSMakeRect(395, 580, 205, 26), False
+        )
+        self.mode.addItemsWithTitles_(list(MODE_TITLES.values()))
+        self.mode.selectItemWithTitle_(MODE_TITLES.get(config.mode, config.mode))
         content.addSubview_(self.mode)
 
         content.addSubview_(_label("Language", 24, 544))
@@ -312,15 +393,36 @@ class SettingsDialog:
         self.language.selectItemWithTitle_(language_title(config.language))
         content.addSubview_(self.language)
 
-        content.addSubview_(_label("Paste method", 24, 508))
+        content.addSubview_(_label("Paste and microphone", 24, 508))
         self.paste_mode = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(180, 508, 420, 26), False
+            NSMakeRect(180, 508, 205, 26), False
         )
         self.paste_mode.addItemsWithTitles_(["Clipboard", "Keystroke"])
         self.paste_mode.selectItemWithTitle_(config.paste_mode.title())
         content.addSubview_(self.paste_mode)
+        self.input_device = NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            NSMakeRect(395, 508, 205, 26), False
+        )
+        available_inputs = input_device_names()
+        self.input_device.addItemsWithTitles_(
+            input_device_titles(config.input_device, available_inputs)
+        )
+        self.input_device.selectItemWithTitle_(
+            input_device_title(config.input_device, available_inputs)
+        )
+        content.addSubview_(self.input_device)
 
-        self.sounds = self._checkbox("Play start and stop sounds", 180, 472, config.sounds)
+        self.sounds = self._checkbox(
+            "Play start and stop sounds", 180, 472, config.sounds, width=205
+        )
+        self.keep_microphone_open = self._checkbox(
+            "Keep microphone open", 395, 472, config.keep_microphone_open, width=205
+        )
+        self.keep_microphone_open.setToolTip_(
+            "Captures the first syllable instantly. macOS shows its microphone "
+            "indicator the whole time Vox Terminal is running."
+        )
+        content.addSubview_(self.keep_microphone_open)
         self.restore = self._checkbox(
             "Restore text clipboard after pasting", 180, 440, config.restore_clipboard
         )
@@ -348,7 +450,7 @@ class SettingsDialog:
 
         content.addSubview_(_label("Replacements", 24, 282))
         replacement_hint = _label(
-            r"One per line: spoken => output (escapes: \n, \s, \t, \\)",
+            r"One per line: spoken => output (escapes: \n, \s, \t, \uXXXX, \\)",
             180,
             282,
             width=420,
@@ -394,8 +496,10 @@ class SettingsDialog:
         content.addSubview_(cancel)
         content.addSubview_(save)
 
-    def _checkbox(self, title: str, x: float, y: float, enabled: bool) -> NSButton:
-        button = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, 420, 24))
+    def _checkbox(
+        self, title: str, x: float, y: float, enabled: bool, *, width: float = 420
+    ) -> NSButton:
+        button = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, width, 24))
         button.setButtonType_(NSSwitchButton)
         button.setTitle_(title)
         button.setState_(1 if enabled else 0)
@@ -449,9 +553,14 @@ class SettingsDialog:
             SettingsForm(
                 engine_title=str(self.engine.titleOfSelectedItem()),
                 mode_title=str(self.mode.titleOfSelectedItem()),
+                hotkey_title=str(self.hotkey.titleOfSelectedItem()),
                 language=language_code(str(self.language.titleOfSelectedItem())),
                 paste_mode_title=str(self.paste_mode.titleOfSelectedItem()),
+                input_device=input_device_from_title(
+                    str(self.input_device.titleOfSelectedItem())
+                ),
                 sounds=bool(self.sounds.state()),
+                keep_microphone_open=bool(self.keep_microphone_open.state()),
                 restore_clipboard=bool(self.restore.state()),
                 voice_commands_enabled=bool(self.voice_commands_enabled.state()),
                 vocabulary=str(self.vocabulary.string()),

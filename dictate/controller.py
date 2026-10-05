@@ -203,6 +203,10 @@ class AppController:
         paste(text)
         return True
 
+    def undo_last_insertion(self) -> bool:
+        undo = getattr(self._service, "undo_last_insertion", None)
+        return bool(undo()) if undo is not None else False
+
     def download_progress(self) -> float | None:
         manager = self._active_download
         return manager.progress() if manager is not None else None

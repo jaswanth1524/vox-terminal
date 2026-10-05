@@ -97,6 +97,7 @@ class DictateMenuBar(rumps.App):
         self.paste_last_item = rumps.MenuItem(
             "Paste Last Transcript", callback=self._paste_last_transcript
         )
+        self.undo_item = rumps.MenuItem("Undo Last Dictation", callback=self._undo_last)
         self.recent_item = rumps.MenuItem("Recent Transcripts")
         self.history_item = rumps.MenuItem("History", callback=self._show_history)
         self.clear_history_item = rumps.MenuItem(
@@ -131,6 +132,7 @@ class DictateMenuBar(rumps.App):
             None,
             self.copy_last_item,
             self.paste_last_item,
+            self.undo_item,
             self.recent_item,
             self.history_item,
             self.clear_history_item,
@@ -465,6 +467,15 @@ class DictateMenuBar(rumps.App):
         if paste is None:
             return
         timer = threading.Timer(PASTE_AGAIN_DELAY_SECONDS, paste, args=(text,))
+        timer.daemon = True
+        timer.start()
+
+    def _undo_last(self, _sender: rumps.MenuItem) -> None:
+        undo = getattr(self.service, "undo_last_insertion", None)
+        if undo is None:
+            return
+        # Status-bar menus leave the previous app frontmost; let the menu close first.
+        timer = threading.Timer(PASTE_AGAIN_DELAY_SECONDS, undo)
         timer.daemon = True
         timer.start()
 

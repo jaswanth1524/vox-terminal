@@ -38,7 +38,7 @@ PRIVACY_PANES = {
 PERMISSION_PURPOSES = {
     Permission.MICROPHONE: "records your voice while the hotkey is active",
     Permission.ACCESSIBILITY: "pastes the transcript into the focused app",
-    Permission.INPUT_MONITORING: "detects the Right Option hotkey in every app",
+    Permission.INPUT_MONITORING: "detects the dictation hotkey in every app",
 }
 
 # AVAuthorizationStatus values.

@@ -7,12 +7,16 @@ from unittest.mock import Mock, patch
 from dictate.config import AppConfig, PhraseRule
 from dictate.settings import (
     ENGINE_TITLES,
+    HOTKEY_TITLES,
     SettingsForm,
     _SettingsActions,
     config_from_form,
     engine_uses_language,
     ensure_edit_menu,
     format_phrase_rules,
+    input_device_from_title,
+    input_device_title,
+    input_device_titles,
     language_code,
     language_title,
     language_titles,
@@ -118,6 +122,23 @@ class PhraseRuleSettingsTests(unittest.TestCase):
                 parse_phrase_rules(f"\n{invalid_rule}", "Voice macros")
 
 
+class LineBreakEscapeTests(unittest.TestCase):
+    def test_carriage_returns_and_unicode_line_breaks_round_trip(self) -> None:
+        rules = (
+            PhraseRule("a", "x\ry"),
+            PhraseRule("b", "p\u2028q\x85r\x0bs"),
+        )
+
+        text = format_phrase_rules(rules)
+
+        self.assertEqual(len(text.splitlines()), 2)
+        self.assertEqual(parse_phrase_rules(text, "Replacements"), rules)
+
+    def test_unicode_escape_requires_four_hex_digits(self) -> None:
+        with self.assertRaisesRegex(ValueError, "four hex digits"):
+            parse_phrase_rules("a => \\u12", "Replacements")
+
+
 class SettingsActionsTests(unittest.TestCase):
     def test_invalid_rules_show_error_without_closing_dialog(self) -> None:
         dialog = SimpleNamespace(
@@ -189,10 +210,13 @@ class SettingsActionsTests(unittest.TestCase):
 def _form(**overrides: object) -> SettingsForm:
     values: dict[str, object] = {
         "engine_title": ENGINE_TITLES["parakeet"],
-        "mode_title": "Hold",
+        "mode_title": "Hold to talk",
+        "hotkey_title": "Right Option",
         "language": "en",
         "paste_mode_title": "Clipboard",
+        "input_device": "",
         "sounds": True,
+        "keep_microphone_open": False,
         "restore_clipboard": True,
         "voice_commands_enabled": True,
         "vocabulary": "",
@@ -209,10 +233,12 @@ class ConfigFromFormTests(unittest.TestCase):
             AppConfig(history_size=7),
             _form(
                 engine_title=ENGINE_TITLES["whisper"],
-                mode_title="Toggle",
+                mode_title="Tap to latch, hold to talk",
+                hotkey_title="Right Command",
                 language=" fr ",
                 paste_mode_title="Keystroke",
                 sounds=False,
+                keep_microphone_open=True,
                 restore_clipboard=False,
                 voice_commands_enabled=False,
                 vocabulary=" kubectl \n\n FastAPI ",
@@ -222,10 +248,12 @@ class ConfigFromFormTests(unittest.TestCase):
         )
 
         self.assertEqual(updated.engine, "whisper")
-        self.assertEqual(updated.mode, "toggle")
+        self.assertEqual(updated.mode, "hybrid")
+        self.assertEqual(updated.hotkey, "right_command")
         self.assertEqual(updated.language, "fr")
         self.assertEqual(updated.paste_mode, "keystroke")
         self.assertFalse(updated.sounds)
+        self.assertTrue(updated.keep_microphone_open)
         self.assertFalse(updated.restore_clipboard)
         self.assertFalse(updated.voice_commands_enabled)
         self.assertEqual(updated.custom_vocabulary, ("kubectl", "FastAPI"))
@@ -243,6 +271,46 @@ class ConfigFromFormTests(unittest.TestCase):
     def test_invalid_rule_line_is_reported(self) -> None:
         with self.assertRaisesRegex(ValueError, "Replacements, line 1"):
             config_from_form(AppConfig(), _form(replacements="missing delimiter"))
+
+
+class InputDeviceChoiceTests(unittest.TestCase):
+    def test_default_and_connected_devices_round_trip(self) -> None:
+        available = ["MacBook Air Microphone", "AirPods"]
+
+        titles = input_device_titles("AirPods", available)
+
+        self.assertEqual(titles[0], "System default microphone")
+        self.assertEqual(input_device_title("AirPods", available), "AirPods")
+        self.assertEqual(input_device_from_title("AirPods"), "AirPods")
+        self.assertEqual(input_device_from_title(titles[0]), "")
+
+    def test_unplugged_saved_device_stays_selectable(self) -> None:
+        titles = input_device_titles("USB Mic", ["MacBook Air Microphone"])
+        selected = input_device_title("USB Mic", ["MacBook Air Microphone"])
+
+        self.assertIn(selected, titles)
+        self.assertEqual(selected, "USB Mic (not connected)")
+        self.assertEqual(input_device_from_title(selected), "USB Mic")
+
+    def test_form_carries_input_device(self) -> None:
+        updated = config_from_form(AppConfig(), _form(input_device="AirPods"))
+
+        self.assertEqual(updated.input_device, "AirPods")
+
+
+class HotkeyChoiceTests(unittest.TestCase):
+    def test_settings_titles_match_listener_keys(self) -> None:
+        from dictate.config import SUPPORTED_HOTKEYS
+        from dictate.hotkey import HOTKEYS, hotkey_title
+
+        self.assertEqual(tuple(HOTKEY_TITLES), SUPPORTED_HOTKEYS)
+        self.assertEqual(tuple(HOTKEYS), SUPPORTED_HOTKEYS)
+        for key, title in HOTKEY_TITLES.items():
+            self.assertEqual(hotkey_title(key), title)
+
+    def test_unknown_mode_title_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Unknown recording mode"):
+            config_from_form(AppConfig(), _form(mode_title="Sometimes"))
 
 
 class LanguageChoiceTests(unittest.TestCase):
