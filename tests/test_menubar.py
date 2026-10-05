@@ -3,9 +3,16 @@ from __future__ import annotations
 import threading
 import time
 import unittest
+from datetime import datetime
 from unittest import mock
 
-from dictate.menubar import DictateMenuBar
+from dictate.history import HistoryEntry
+from dictate.menubar import (
+    DictateMenuBar,
+    notify_instead_of_alert,
+    recent_menu_entries,
+    status_line,
+)
 
 
 class MissingModelService:
@@ -123,6 +130,31 @@ class MenuBarTests(unittest.TestCase):
 
         self.assertEqual(menu.statuses, ["error"])
         self.assertIn("load failed", menu._runtime_error or "")
+
+
+class MenuHelperTests(unittest.TestCase):
+    def test_status_line_shows_download_percentage(self) -> None:
+        self.assertEqual(status_line("idle"), "Status: Idle")
+        self.assertEqual(
+            status_line("downloading_model", 0.42), "Status: Downloading model (42%)"
+        )
+        self.assertEqual(status_line("downloading_model"), "Status: Downloading model")
+
+    def test_recent_entries_are_newest_first_and_capped(self) -> None:
+        entries = [
+            HistoryEntry(f"text {index}\nmore", datetime(2026, 1, 1, 9, index))
+            for index in range(12)
+        ]
+
+        recent = recent_menu_entries(entries, limit=3)
+
+        self.assertEqual(len(recent), 3)
+        self.assertEqual(recent[0], ("09:00  text 0 more", "text 0\nmore"))
+
+    def test_dictation_errors_notify_but_setup_errors_alert(self) -> None:
+        self.assertTrue(notify_instead_of_alert(True, "transcribing"))
+        self.assertFalse(notify_instead_of_alert(False, "transcribing"))
+        self.assertFalse(notify_instead_of_alert(True, "downloading_model"))
 
 
 if __name__ == "__main__":

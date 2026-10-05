@@ -28,6 +28,52 @@ ENGINE_TITLES = {
     "parakeet": "Parakeet — Fast English",
     "whisper": "Whisper — Multilingual",
 }
+AUTO_LANGUAGE = "auto"
+LANGUAGE_CHOICES = (
+    (AUTO_LANGUAGE, "Auto-detect"),
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("nl", "Dutch"),
+    ("ru", "Russian"),
+    ("hi", "Hindi"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("zh", "Chinese"),
+    ("ar", "Arabic"),
+)
+
+
+def language_titles(current: str) -> list[str]:
+    """Popup titles, keeping a hand-configured code selectable."""
+
+    titles = [f"{name} ({code})" for code, name in LANGUAGE_CHOICES]
+    if current not in {code for code, _name in LANGUAGE_CHOICES}:
+        titles.append(f"Custom ({current})")
+    return titles
+
+
+def language_title(code: str) -> str:
+    for choice_code, name in LANGUAGE_CHOICES:
+        if choice_code == code:
+            return f"{name} ({code})"
+    return f"Custom ({code})"
+
+
+def language_code(title: str) -> str:
+    """Inverse of :func:`language_title`; the code is the parenthesized suffix."""
+
+    if title.endswith(")") and "(" in title:
+        return title[title.rindex("(") + 1 : -1]
+    return title.strip()
+
+
+def engine_uses_language(engine: str) -> bool:
+    # Parakeet v2 is English-only and ignores language and vocabulary hints.
+    return engine == "whisper"
 
 
 def _decode_rule_output(value: str, field_name: str, line_number: int) -> str:
@@ -178,6 +224,9 @@ class _SettingsActions(NSObject):
     def cancel_(self, _sender: object) -> None:
         NSApp.stopModalWithCode_(0)
 
+    def engineChanged_(self, _sender: object) -> None:
+        self.dialog._sync_engine_controls()
+
     def windowWillClose_(self, _notification: object) -> None:
         # The title-bar close button must end the modal session like Cancel,
         # otherwise the app stays trapped in an invisible modal loop.
@@ -256,9 +305,11 @@ class SettingsDialog:
         content.addSubview_(self.mode)
 
         content.addSubview_(_label("Language", 24, 544))
-        self.language = NSTextField.alloc().initWithFrame_(NSMakeRect(180, 544, 420, 24))
-        self.language.setStringValue_(config.language)
-        self.language.setPlaceholderString_("en")
+        self.language = NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            NSMakeRect(180, 544, 420, 26), False
+        )
+        self.language.addItemsWithTitles_(language_titles(config.language))
+        self.language.selectItemWithTitle_(language_title(config.language))
         content.addSubview_(self.language)
 
         content.addSubview_(_label("Paste method", 24, 508))
@@ -285,7 +336,7 @@ class SettingsDialog:
         content.addSubview_(self.voice_commands_enabled)
 
         content.addSubview_(_label("Vocabulary", 24, 374))
-        hint = _label("One term per line", 180, 374, width=420)
+        hint = _label("One term per line (Whisper only)", 180, 374, width=420)
         hint.setTextColor_(hint.textColor().colorWithAlphaComponent_(0.65))
         content.addSubview_(hint)
         scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 312, 420, 56))
@@ -333,6 +384,9 @@ class SettingsDialog:
 
         self.actions = _SettingsActions.alloc().initWithDialog_(self)
         self.window.setDelegate_(self.actions)
+        self.engine.setTarget_(self.actions)
+        self.engine.setAction_("engineChanged:")
+        self._sync_engine_controls()
         cancel = self._button("Cancel", 432, 22, "cancel:")
         cancel.setKeyEquivalent_("\x1b")
         save = self._button("Save & Restart", 512, 22, "save:", width=88)
@@ -363,6 +417,20 @@ class SettingsDialog:
         button.setAction_(action)
         return button
 
+    def _sync_engine_controls(self) -> None:
+        engine = next(
+            (
+                key
+                for key, title in ENGINE_TITLES.items()
+                if title == str(self.engine.titleOfSelectedItem())
+            ),
+            self.config.engine,
+        )
+        enabled = engine_uses_language(engine)
+        self.language.setEnabled_(enabled)
+        self.vocabulary.setEditable_(enabled)
+        self.vocabulary.setSelectable_(True)
+
     def run(self) -> AppConfig | None:
         ensure_edit_menu()
         # A menu-bar app is never frontmost on its own; without this the window
@@ -381,7 +449,7 @@ class SettingsDialog:
             SettingsForm(
                 engine_title=str(self.engine.titleOfSelectedItem()),
                 mode_title=str(self.mode.titleOfSelectedItem()),
-                language=str(self.language.stringValue()),
+                language=language_code(str(self.language.titleOfSelectedItem())),
                 paste_mode_title=str(self.paste_mode.titleOfSelectedItem()),
                 sounds=bool(self.sounds.state()),
                 restore_clipboard=bool(self.restore.state()),

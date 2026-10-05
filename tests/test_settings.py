@@ -10,8 +10,12 @@ from dictate.settings import (
     SettingsForm,
     _SettingsActions,
     config_from_form,
+    engine_uses_language,
     ensure_edit_menu,
     format_phrase_rules,
+    language_code,
+    language_title,
+    language_titles,
     parse_phrase_rules,
 )
 
@@ -239,6 +243,32 @@ class ConfigFromFormTests(unittest.TestCase):
     def test_invalid_rule_line_is_reported(self) -> None:
         with self.assertRaisesRegex(ValueError, "Replacements, line 1"):
             config_from_form(AppConfig(), _form(replacements="missing delimiter"))
+
+
+class LanguageChoiceTests(unittest.TestCase):
+    def test_titles_round_trip_to_codes(self) -> None:
+        for code in ("auto", "en", "ja"):
+            with self.subTest(code=code):
+                self.assertEqual(language_code(language_title(code)), code)
+
+    def test_custom_code_stays_selectable(self) -> None:
+        titles = language_titles("sw")
+
+        self.assertIn("Custom (sw)", titles)
+        self.assertEqual(language_code("Custom (sw)"), "sw")
+        self.assertNotIn("Custom (en)", language_titles("en"))
+
+    def test_only_whisper_uses_language_and_vocabulary(self) -> None:
+        self.assertTrue(engine_uses_language("whisper"))
+        self.assertFalse(engine_uses_language("parakeet"))
+
+    def test_auto_language_survives_form_mapping(self) -> None:
+        updated = config_from_form(
+            AppConfig(),
+            _form(engine_title=ENGINE_TITLES["whisper"], language="auto"),
+        )
+
+        self.assertEqual(updated.language, "auto")
 
 
 class FakeMenuApp:

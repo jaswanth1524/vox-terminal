@@ -15,7 +15,7 @@ from .network import install_runtime_network_policy
 # This must run before importing engine and Hugging Face-adjacent modules.
 install_runtime_network_policy()
 
-from .config import AppConfig  # noqa: E402
+from .config import AppConfig, requires_engine_reload  # noqa: E402
 from .doctor import permission_target_description  # noqa: E402
 from .engines import TranscriptionEngine, build_engine  # noqa: E402
 from .history import TranscriptHistory  # noqa: E402
@@ -183,6 +183,64 @@ class DictateService:
                 except Exception as exc:
                     logging.warning("Could not close transcription engine: %s", exc)
         self._set_status(ServiceStatus.STOPPED)
+
+    def reconfigure(self, config: AppConfig) -> None:
+        """Apply settings that do not need a model reload to the running service."""
+
+        if requires_engine_reload(self.config, config):
+            raise ValueError("Engine settings changed; restart the service instead.")
+        with self._recording_lock:
+            old = self.config
+            self.config = config
+            if (old.paste_mode, old.restore_clipboard) != (
+                config.paste_mode,
+                config.restore_clipboard,
+            ):
+                self.injector = build_injector(
+                    paste_mode=config.paste_mode,
+                    restore_clipboard=config.restore_clipboard,
+                )
+            if (old.replacement_rules, old.voice_macros, old.voice_commands_enabled) != (
+                config.replacement_rules,
+                config.voice_macros,
+                config.voice_commands_enabled,
+            ):
+                self.postprocessor = TranscriptPostprocessor(
+                    replacement_rules=config.replacement_rules,
+                    voice_macros=config.voice_macros,
+                    voice_commands_enabled=config.voice_commands_enabled,
+                )
+            if (
+                old.vad_silence_seconds,
+                old.vad_min_speech_seconds,
+                old.silence_rms_threshold,
+            ) != (
+                config.vad_silence_seconds,
+                config.vad_min_speech_seconds,
+                config.silence_rms_threshold,
+            ):
+                with self._vad_lock:
+                    self.vad_auto_stop = StreamingEnergyVad(
+                        silence_seconds=config.vad_silence_seconds,
+                        min_speech_seconds=config.vad_min_speech_seconds,
+                        speech_rms_threshold=config.silence_rms_threshold,
+                    )
+            if (
+                old.max_recording_seconds != config.max_recording_seconds
+                and not self.recorder.is_recording
+            ):
+                self.recorder = Recorder(max_seconds=config.max_recording_seconds)
+        logging.info("Applied settings without reloading the model.")
+
+    def paste_text(self, text: str) -> None:
+        """Paste an earlier transcript again through the configured injector."""
+
+        try:
+            self.injector.inject(text)
+        except InjectionError as exc:
+            logging.error("%s", exc)
+            self.last_error = str(exc)
+            self._set_status(ServiceStatus.ERROR)
 
     def history_text(self) -> str:
         return self.history.render()

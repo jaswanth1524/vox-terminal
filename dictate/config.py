@@ -153,6 +153,27 @@ def _validate_phrase_rules(
         normalized_phrases.add(normalized)
 
 
+# Settings that change which model is loaded or how it decodes. Anything else is
+# applied to the running service without reloading the model.
+ENGINE_FIELDS = frozenset(
+    {
+        "engine",
+        "model",
+        "parakeet_model",
+        "parakeet_beam_size",
+        "parakeet_quantization_bits",
+        "language",
+        "initial_prompt",
+        "custom_vocabulary",
+        "hotkey",
+    }
+)
+
+
+def requires_engine_reload(old: AppConfig, new: AppConfig) -> bool:
+    return any(getattr(old, name) != getattr(new, name) for name in ENGINE_FIELDS)
+
+
 def load_config(path: Path = CONFIG_PATH, *, strict: bool = True) -> AppConfig:
     """Load configuration; ``strict=False`` ignores keys from other app versions."""
 

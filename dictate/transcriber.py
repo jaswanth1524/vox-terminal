@@ -110,7 +110,8 @@ class Transcriber:
         return self.transcribe_impl(
             audio,
             path_or_hf_repo=self.model,
-            language=self.language,
+            # "auto" lets Whisper detect the spoken language per recording.
+            language=None if self.language == "auto" else self.language,
             verbose=None,
             condition_on_previous_text=False,
             initial_prompt=self.initial_prompt,

@@ -7,7 +7,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from .config import CONFIG_PATH, AppConfig, recover_config, save_config
+from .config import (
+    CONFIG_PATH,
+    AppConfig,
+    recover_config,
+    requires_engine_reload,
+    save_config,
+)
+from .history import TranscriptHistory
 from .latency import LatencyHistory
 from .model_manager import DownloadCancelledError, ModelManager, ModelState
 from .paths import DEFAULT_PATHS
@@ -35,15 +42,16 @@ class Service(Protocol):
     def clear_performance_data(self) -> None: ...
 
 
-ServiceFactory = Callable[[AppConfig], Service]
+ServiceFactory = Callable[[AppConfig, TranscriptHistory], Service]
 ModelManagerFactory = Callable[[str, str, str, Callable[[ModelState], None]], ModelManager]
 
 
-def _default_service_factory(config: AppConfig) -> Service:
+def _default_service_factory(config: AppConfig, history: TranscriptHistory) -> Service:
     from .service import DictateService
 
     return DictateService(
         config,
+        history=history,
         latency_history=LatencyHistory(storage_path=DEFAULT_PATHS.latency_file),
     )
 
@@ -54,7 +62,13 @@ def _default_model_manager_factory(
     language: str,
     callback: Callable[[ModelState], None],
 ) -> ModelManager:
-    return ModelManager(engine, model, language, callback)
+    return ModelManager(
+        engine,
+        model,
+        language,
+        callback,
+        log_path=DEFAULT_PATHS.logs / "model-download.log",
+    )
 
 
 @dataclass
@@ -78,6 +92,8 @@ class AppController:
         self._download_lock = threading.Lock()
         self._active_download: ModelManager | None = None
         self._stopped = threading.Event()
+        # Owned here so transcripts survive service restarts after Settings changes.
+        self.history = TranscriptHistory(self.config.history_size)
 
     @property
     def status(self) -> str:
@@ -145,7 +161,17 @@ class AppController:
                 )
                 return False
             save_config(config, self.config_path)
-            self.config = config
+            previous, self.config = self.config, config
+            if previous.history_size != config.history_size:
+                self.history.resize(config.history_size)
+            service = self._service
+            reconfigure = getattr(service, "reconfigure", None)
+            if reconfigure is not None and not requires_engine_reload(previous, config):
+                try:
+                    reconfigure(config)
+                    return True
+                except Exception:
+                    logging.exception("Could not apply settings in place; restarting.")
             return self._start_service()
 
     def stop(self) -> None:
@@ -159,13 +185,32 @@ class AppController:
             self._set_status(ServiceStatus.STOPPED)
 
     def history_text(self) -> str:
-        if self._service is None:
-            return "No transcript history yet."
-        return self._service.history_text()
+        return self.history.render()
 
     def clear_history(self) -> None:
-        if self._service is not None:
-            self._service.clear_history()
+        self.history.clear()
+
+    def last_transcript(self) -> str | None:
+        entry = self.history.latest()
+        return entry.text if entry is not None else None
+
+    def paste_text(self, text: str) -> bool:
+        """Paste an earlier transcript into the focused app via the running service."""
+
+        paste = getattr(self._service, "paste_text", None)
+        if paste is None:
+            return False
+        paste(text)
+        return True
+
+    def download_progress(self) -> float | None:
+        manager = self._active_download
+        return manager.progress() if manager is not None else None
+
+    def cancel_download(self) -> None:
+        manager = self._active_download
+        if manager is not None:
+            manager.cancel()
 
     def performance_text(self) -> str:
         if self._service is None:
@@ -225,7 +270,7 @@ class AppController:
     def _start_service(self) -> bool:
         self._stop_service()
         try:
-            service = self.service_factory(self.config)
+            service = self.service_factory(self.config, self.history)
             service.set_status_callback(self._set_status)
             self._service = service
             if service.start():

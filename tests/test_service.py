@@ -416,6 +416,52 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(service.status, "idle")
         service.stop()
 
+    def test_reconfigure_rebuilds_only_changed_components(self) -> None:
+        injector = FakeInjector()
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=injector,
+        )
+        postprocessor = service.postprocessor
+
+        service.reconfigure(AppConfig(sounds=True))
+        self.assertIs(service.injector, injector)
+        self.assertIs(service.postprocessor, postprocessor)
+        self.assertTrue(service.config.sounds)
+
+        service.reconfigure(AppConfig(sounds=True, paste_mode="keystroke"))
+        self.assertIsNot(service.injector, injector)
+
+        service.reconfigure(AppConfig(sounds=True, paste_mode="keystroke", voice_commands_enabled=False))
+        self.assertIsNot(service.postprocessor, postprocessor)
+
+    def test_reconfigure_refuses_engine_changes(self) -> None:
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+
+        with self.assertRaisesRegex(ValueError, "restart"):
+            service.reconfigure(AppConfig(engine="whisper"))
+
+    def test_paste_text_reports_injection_failure(self) -> None:
+        class FailingInjector:
+            def inject(self, text: str) -> None:
+                raise InjectionError("Accessibility permission is required")
+
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=FailingInjector(),
+        )
+
+        with self.assertLogs(level="ERROR"):
+            service.paste_text("again")
+
+        self.assertEqual(service.status, "error")
+
     def test_start_cue_plays_before_microphone_opens(self) -> None:
         events: list[str] = []
 

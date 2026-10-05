@@ -32,55 +32,28 @@ def permission_target_description(
     return "the launching terminal app and virtual-environment Python"
 
 
-def check_microphone() -> tuple[bool, str]:
+def check_input_device() -> tuple[bool, str]:
     try:
         import sounddevice as sd
 
-        devices = sd.query_devices()
+        device = sd.query_devices(kind="input")
     except Exception as exc:
-        return False, f"Microphone check failed: {exc}"
-    if not devices:
-        return False, "No audio devices reported by PortAudio."
-    return True, "PortAudio can enumerate audio devices."
-
-
-def check_accessibility() -> tuple[bool, str]:
-    try:
-        from ApplicationServices import AXIsProcessTrusted
-    except Exception as exc:
-        return False, f"Accessibility check unavailable: {exc}"
-    trusted = bool(AXIsProcessTrusted())
-    if trusted:
-        return True, "Accessibility permission appears to be granted."
-    return False, "Accessibility permission is not granted for this host process."
-
-
-def print_permission_instructions() -> None:
-    print()
-    print("macOS permissions required:")
-    print("1. System Settings -> Privacy & Security -> Microphone")
-    print("2. System Settings -> Privacy & Security -> Accessibility")
-    print("3. System Settings -> Privacy & Security -> Input Monitoring")
-    print()
-    print(f"Grant these to: {permission_target_description()}")
-    print(f"Current Python binary: {sys.executable}")
-    print("Input Monitoring cannot be verified noninteractively; Vox Terminal warns at startup")
-    print("if the global keyboard listener receives no events.")
+        return False, f"No usable default input device: {exc}"
+    name = device.get("name", "unknown") if isinstance(device, dict) else "unknown"
+    return True, f"Default input device: {name}"
 
 
 def main() -> int:
+    from .permissions import check_all
+
     print(f"Python: {sys.executable}")
     print(f"afplay: {shutil.which('afplay') or 'missing'}")
-
-    checks = [check_microphone(), check_accessibility()]
-    ok = True
-    for passed, message in checks:
-        ok = ok and passed
-        status = "OK" if passed else "WARN"
-        print(f"{status}: {message}")
-
-    print_permission_instructions()
-    return 0 if ok else 1
+    device_ok, device_message = check_input_device()
+    print(f"{'OK' if device_ok else 'WARN'}: {device_message}")
+    report = check_all()
+    print()
+    print(report.render(permission_target_description()))
+    return 0 if device_ok and report.all_granted else 1
 
 
 if __name__ == "__main__":

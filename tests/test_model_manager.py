@@ -3,16 +3,21 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from dictate.model_manager import (
+    MODEL_DOWNLOAD_BYTES,
+    MODEL_REVISIONS,
     DownloadCancelledError,
     ModelManager,
     ModelProvisioningError,
     ModelState,
+    downloaded_bytes,
     provision_model,
     provisioning_command,
     resolve_cached_model,
@@ -55,7 +60,82 @@ class FakeProcess:
         self._exited.set()
 
 
+PARAKEET = "mlx-community/parakeet-tdt-0.6b-v2"
+
+
 class ModelManagerTests(unittest.TestCase):
+    @mock.patch("huggingface_hub.snapshot_download")
+    def test_cached_lookup_prefers_pin_then_accepts_other_commit(
+        self,
+        snapshot_download: mock.Mock,
+    ) -> None:
+        def lookup(*, repo_id: str, revision: str | None, local_files_only: bool) -> str:
+            if revision is not None:
+                raise OSError("pinned commit not cached")
+            return "/cache/older-snapshot"
+
+        snapshot_download.side_effect = lookup
+
+        self.assertEqual(resolve_cached_model(PARAKEET), Path("/cache/older-snapshot"))
+        revisions = [call.kwargs["revision"] for call in snapshot_download.call_args_list]
+        self.assertEqual(revisions, [MODEL_REVISIONS[PARAKEET], None])
+
+    def test_refuses_download_without_enough_disk_space(self) -> None:
+        popen = mock.Mock()
+        states: list[ModelState] = []
+        manager = ModelManager(
+            "parakeet",
+            PARAKEET,
+            "en",
+            states.append,
+            popen=popen,
+            disk_usage=lambda _path: SimpleNamespace(free=500_000_000),
+        )
+
+        with (
+            mock.patch("dictate.model_manager.downloaded_bytes", return_value=0),
+            self.assertRaisesRegex(ModelProvisioningError, "Not enough free disk space"),
+        ):
+            manager.download()
+
+        popen.assert_not_called()
+        self.assertEqual(states, [ModelState.ERROR])
+
+    def test_progress_reports_fraction_of_known_size(self) -> None:
+        manager = ModelManager("parakeet", PARAKEET, "en")
+        half = MODEL_DOWNLOAD_BYTES[PARAKEET] // 2
+
+        with mock.patch("dictate.model_manager.downloaded_bytes", return_value=half):
+            self.assertAlmostEqual(manager.progress() or 0, 0.5, places=2)
+        self.assertIsNone(ModelManager("whisper", "custom/model", "en").progress())
+
+    def test_downloaded_bytes_counts_partial_blobs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            blobs = Path(temp_dir) / "models--org--name" / "blobs"
+            blobs.mkdir(parents=True)
+            (blobs / "a").write_bytes(b"x" * 10)
+            (blobs / "b.incomplete").write_bytes(b"x" * 5)
+            with mock.patch(
+                "dictate.model_manager.model_cache_dir",
+                return_value=blobs.parent,
+            ):
+                self.assertEqual(downloaded_bytes("org/name"), 15)
+
+    @mock.patch("dictate.model_manager.resolve_cached_model")
+    def test_failure_message_includes_last_child_log_line(self, _resolve: mock.Mock) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = Path(temp_dir) / "model-download.log"
+
+            def popen(_command: object, **kwargs: object) -> FakeProcess:
+                stream = kwargs["stderr"]
+                stream.write(b"Fetching 5 files: 40%\rFetching 5 files: 60%\r")  # type: ignore[attr-defined]
+                stream.write(b"\nhuggingface_hub.errors.HfHubHTTPError: 503 Server Error\n")  # type: ignore[attr-defined]
+                return FakeProcess(returncode=1)
+
+            manager = ModelManager("whisper", "example/model", "en", popen=popen, log_path=log_path)
+            with self.assertRaisesRegex(ModelProvisioningError, "503 Server Error"):
+                manager.download()
+
     @mock.patch("huggingface_hub.snapshot_download", return_value="/cache/snapshot")
     def test_cached_check_never_allows_network(self, snapshot_download: mock.Mock) -> None:
         states: list[ModelState] = []
@@ -66,6 +146,7 @@ class ModelManagerTests(unittest.TestCase):
 
         snapshot_download.assert_called_once_with(
             repo_id="example/model",
+            revision=None,
             local_files_only=True,
         )
         self.assertEqual(states, [ModelState.CHECKING, ModelState.READY])
@@ -78,6 +159,7 @@ class ModelManagerTests(unittest.TestCase):
         self.assertIsNone(resolve_cached_model("example/missing"))
         snapshot_download.assert_called_once_with(
             repo_id="example/missing",
+            revision=None,
             local_files_only=True,
         )
 
@@ -224,7 +306,21 @@ class ModelManagerTests(unittest.TestCase):
         self.assertEqual(path, Path("/cache/downloaded"))
         snapshot_download.assert_called_once_with(
             repo_id="example/parakeet",
+            revision=None,
             local_files_only=False,
+        )
+
+    @mock.patch("dictate.model_manager.is_provisioning_process", return_value=True)
+    @mock.patch("huggingface_hub.snapshot_download", return_value="/cache/downloaded")
+    def test_known_model_downloads_pinned_revision(
+        self,
+        snapshot_download: mock.Mock,
+        _authorized: mock.Mock,
+    ) -> None:
+        provision_model("parakeet", PARAKEET, "en")
+
+        self.assertEqual(
+            snapshot_download.call_args.kwargs["revision"], MODEL_REVISIONS[PARAKEET]
         )
 
     def tearDown(self) -> None:

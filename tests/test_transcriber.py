@@ -59,6 +59,18 @@ class OfflineModeTests(unittest.TestCase):
 
         self.assertEqual(calls, [16_000, 16_000])
 
+    def test_auto_language_lets_whisper_detect(self) -> None:
+        seen: list[object] = []
+
+        def transcribe(_audio: object, **kwargs: object) -> dict[str, str]:
+            seen.append(kwargs["language"])
+            return {"text": "hola"}
+
+        Transcriber(model="cached/model", language="auto", transcribe_impl=transcribe).load()
+        Transcriber(model="cached/model", language="fr", transcribe_impl=transcribe).load()
+
+        self.assertEqual(seen, [None, "fr"])
+
     def test_transcribe_after_close_does_not_reload(self) -> None:
         calls: list[int] = []
 
