@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from dictate.latency import LatencyHistory, LatencySample
@@ -71,6 +72,33 @@ class LatencyHistoryTests(unittest.TestCase):
                 history = LatencyHistory(storage_path=path)
 
             self.assertEqual(history.samples(), ())
+
+    def test_lifetime_totals_outlive_the_sample_cap_and_reset_on_clear(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "latency.json"
+            history = LatencyHistory(max_size=2, storage_path=path)
+            for _ in range(5):
+                history.add(replace(self.sample(), audio_ms=30_000))
+
+            restored = LatencyHistory(max_size=2, storage_path=path)
+            self.assertEqual(restored.totals(), (5, 2.5))
+            self.assertIn("Dictations: 5 (2.5 min of audio)", restored.render())
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(set(payload["totals"]), {"dictations", "audio_ms"})
+
+            restored.clear()
+            self.assertEqual(restored.totals(), (0, 0.0))
+
+    def test_files_without_totals_start_from_their_samples(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "latency.json"
+            history = LatencyHistory(storage_path=path)
+            history.add(replace(self.sample(), audio_ms=60_000))
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            del payload["totals"]
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+            self.assertEqual(LatencyHistory(storage_path=path).totals(), (1, 1.0))
 
 
 if __name__ == "__main__":

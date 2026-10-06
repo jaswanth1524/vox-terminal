@@ -227,6 +227,7 @@ class SettingsForm:
     live_preview: bool
     restore_clipboard: bool
     voice_commands_enabled: bool
+    inline_voice_commands: bool
     vocabulary: str
     replacements: str
     voice_macros: str
@@ -256,6 +257,7 @@ def config_from_form(config: AppConfig, form: SettingsForm) -> AppConfig:
         restore_clipboard=form.restore_clipboard,
         custom_vocabulary=vocabulary,
         voice_commands_enabled=form.voice_commands_enabled,
+        inline_voice_commands=form.inline_voice_commands,
         replacement_rules=parse_phrase_rules(form.replacements, "Replacements"),
         voice_macros=parse_phrase_rules(form.voice_macros, "Voice macros"),
     )
@@ -431,12 +433,17 @@ class SettingsDialog:
         content.addSubview_(self.restore)
 
         self.voice_commands_enabled = self._checkbox(
-            "Enable exact-utterance voice commands",
-            180,
-            408,
-            config.voice_commands_enabled,
+            "Voice commands", 180, 408, config.voice_commands_enabled, width=205
         )
         content.addSubview_(self.voice_commands_enabled)
+        self.inline_voice_commands = self._checkbox(
+            "Spoken punctuation mid-sentence", 395, 408, config.inline_voice_commands, width=205
+        )
+        self.inline_voice_commands.setToolTip_(
+            'Turns "comma", "period", "question mark" ... into punctuation inside a '
+            'sentence. "The period of time" would be changed too, so it is off by default.'
+        )
+        content.addSubview_(self.inline_voice_commands)
 
         content.addSubview_(_label("Vocabulary", 24, 374))
         hint = _label("One term per line (Whisper only)", 180, 374, width=420)
@@ -559,6 +566,7 @@ class SettingsDialog:
                 live_preview=bool(self.live_preview.state()),
                 restore_clipboard=bool(self.restore.state()),
                 voice_commands_enabled=bool(self.voice_commands_enabled.state()),
+                inline_voice_commands=bool(self.inline_voice_commands.state()),
                 vocabulary=str(self.vocabulary.string()),
                 replacements=str(self.replacements.string()),
                 voice_macros=str(self.voice_macros.string()),

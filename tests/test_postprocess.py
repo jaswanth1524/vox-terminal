@@ -220,5 +220,30 @@ class QuietSpeechTests(unittest.TestCase):
         self.assertEqual(clean_transcript("ship it", rms=0.001), "")
 
 
+class InlinePunctuationTests(unittest.TestCase):
+    def test_spoken_punctuation_inside_sentences(self) -> None:
+        processor = TranscriptPostprocessor(inline_commands=True)
+
+        self.assertEqual(processor.process("Hello comma world period"), "Hello, world.")
+        self.assertEqual(
+            processor.process("Is it ready question mark Yes exclamation mark"),
+            "Is it ready? Yes!",
+        )
+        self.assertEqual(processor.process("Hello, comma, world."), "Hello, world.")
+        self.assertEqual(processor.process("note colon buy milk"), "note: buy milk")
+
+    def test_off_by_default_and_with_commands_disabled(self) -> None:
+        text = "Hello comma world period"
+
+        self.assertEqual(TranscriptPostprocessor().process(text), text)
+        off = TranscriptPostprocessor(inline_commands=True, voice_commands_enabled=False)
+        self.assertEqual(off.process(text), text)
+
+    def test_literal_prefix_bypasses_inline_commands(self) -> None:
+        processor = TranscriptPostprocessor(inline_commands=True)
+
+        self.assertEqual(processor.process("literal hello comma"), "hello comma")
+
+
 if __name__ == "__main__":
     unittest.main()

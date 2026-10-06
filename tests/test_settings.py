@@ -221,6 +221,7 @@ def _form(**overrides: object) -> SettingsForm:
         "live_preview": False,
         "restore_clipboard": True,
         "voice_commands_enabled": True,
+        "inline_voice_commands": False,
         "vocabulary": "",
         "replacements": "",
         "voice_macros": "",

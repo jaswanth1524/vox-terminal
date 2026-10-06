@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +22,25 @@ _open_streams = 0
 # A healthy input callback fires every 10-30 ms; a gap this long means the
 # kept-open stream died (device removed, sleep/wake) and must be reopened.
 PERSISTENT_STREAM_STALE_SECONDS = 1.0
+# How often a kept-open stream checks whether macOS switched the default input.
+DEFAULT_INPUT_POLL_SECONDS = 2.0
+
+
+def current_default_input_name() -> str | None:
+    """The live macOS default input; PortAudio's view is frozen while a stream is open."""
+
+    try:
+        import objc
+
+        objc.loadBundle(
+            "AVFoundation",
+            {},
+            bundle_path="/System/Library/Frameworks/AVFoundation.framework",
+        )
+        device = objc.lookUpClass("AVCaptureDevice").defaultDeviceWithMediaType_("soun")
+    except Exception:  # noqa: BLE001 - PyObjC boundary
+        return None
+    return str(device.localizedName()) if device is not None else None
 
 
 def refresh_devices() -> None:
@@ -112,6 +132,7 @@ class Recorder:
         device: str = "",
         persistent: bool = False,
         preroll_seconds: float = 0.3,
+        default_input_name: Callable[[], str | None] = current_default_input_name,
     ) -> None:
         if sample_rate <= 0:
             raise ValueError("sample_rate must be positive")
@@ -128,6 +149,10 @@ class Recorder:
         # Input device name; empty means the current macOS default input.
         self.device = device
         self.persistent = persistent
+        self._default_input_name = default_input_name
+        self._opened_device_name: str | None = None
+        self._device_changed = threading.Event()
+        self._watch_stop: threading.Event | None = None
         self._lock = threading.Lock()
         self._stream: Any | None = None
         self._recording = False
@@ -153,6 +178,7 @@ class Recorder:
         with self._lock:
             if self._stream is None:
                 self._open_stream_locked()
+        self._start_default_input_watch()
 
     def close(self) -> None:
         """Close the input stream, ending any recording."""
@@ -161,6 +187,9 @@ class Recorder:
             stream = self._stream
             self._stream = None
             self._recording = False
+        if self._watch_stop is not None:
+            self._watch_stop.set()
+            self._watch_stop = None
         _close_stream(stream)
 
     def start(self) -> None:
@@ -170,12 +199,14 @@ class Recorder:
             self._sample_count = 0
             self._read_offset = 0
             self._started_at = time.monotonic()
-            if (
-                self._stream is not None
-                and self.persistent
-                and self._started_at - self._last_audio_at > PERSISTENT_STREAM_STALE_SECONDS
-            ):
-                logging.warning("Kept-open microphone stopped delivering audio; reopening.")
+            stale = self._started_at - self._last_audio_at > PERSISTENT_STREAM_STALE_SECONDS
+            switched = self._device_changed.is_set()
+            if self._stream is not None and self.persistent and (stale or switched):
+                self._device_changed.clear()
+                logging.warning(
+                    "Kept-open microphone %s; reopening.",
+                    "switched to a new default input" if switched else "stopped delivering audio",
+                )
                 stale, self._stream = self._stream, None
                 self._preroll_filled = 0
                 _close_stream(stale)
@@ -221,7 +252,10 @@ class Recorder:
                         "Input device %r is not connected; using the default input.",
                         self.device,
                     )
-            sd.query_devices(kind="input")
+            default = sd.query_devices(kind="input")
+            self._opened_device_name = self.device or (
+                str(default["name"]) if isinstance(default, dict) else None
+            )
             self._stream = sd.InputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
@@ -242,6 +276,27 @@ class Recorder:
                 "permission, reconnect the device, or choose a valid "
                 "default input device in macOS Sound settings."
             ) from exc
+
+    def _start_default_input_watch(self) -> None:
+        # A named device does not follow the system default; nothing to watch.
+        if not self.persistent or self.device or self._watch_stop is not None:
+            return
+        stop = threading.Event()
+        self._watch_stop = stop
+        threading.Thread(
+            target=self._watch_default_input,
+            args=(stop,),
+            name="vox-default-input",
+            daemon=True,
+        ).start()
+
+    def _watch_default_input(self, stop: threading.Event) -> None:
+        while not stop.wait(DEFAULT_INPUT_POLL_SECONDS):
+            current = self._default_input_name()
+            with self._lock:
+                opened = self._opened_device_name
+            if current and opened and current != opened:
+                self._device_changed.set()
 
     def _take_preroll_locked(self) -> None:
         size = self._preroll.size

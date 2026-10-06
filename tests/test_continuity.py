@@ -33,6 +33,22 @@ class SpacingTests(unittest.TestCase):
                 self.assertEqual(spaced(text, prev, pid, now), text)
 
 
+class CapitalizationTests(unittest.TestCase):
+    def test_lowercases_function_word_continuing_a_sentence(self) -> None:
+        previous = Insertion("I went to the store", pid=7, at=100.0)
+
+        self.assertEqual(spaced("And bought milk.", previous, 7, 101.0), " and bought milk.")
+        self.assertEqual(spaced("The end.", previous, 7, 101.0), " the end.")
+
+    def test_keeps_capitals_after_sentence_end_and_for_names(self) -> None:
+        unfinished = Insertion("we flew to", pid=7, at=100.0)
+        finished = Insertion("Done.", pid=7, at=100.0)
+
+        self.assertEqual(spaced("Paris today", unfinished, 7, 101.0), " Paris today")
+        self.assertEqual(spaced("I think so", unfinished, 7, 101.0), " I think so")
+        self.assertEqual(spaced("And then", finished, 7, 101.0), " And then")
+
+
 class UndoTests(unittest.TestCase):
     def test_counts_plain_single_line_insertion(self) -> None:
         insertion = Insertion(" café au lait", pid=3, at=10.0)

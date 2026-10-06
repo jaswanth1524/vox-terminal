@@ -42,6 +42,20 @@ BUILTIN_VOICE_COMMANDS = (
 
 # Spoken alone, these remove the previous dictation instead of inserting text.
 UNDO_COMMANDS = frozenset({"delete that", "scratch that", "undo that"})
+# Spoken punctuation recognized inside a sentence when inline commands are on.
+INLINE_PUNCTUATION = {
+    "question mark": "?",
+    "exclamation mark": "!",
+    "exclamation point": "!",
+    "semicolon": ";",
+    "comma": ",",
+    "period": ".",
+    "colon": ":",
+}
+_INLINE_PATTERN = re.compile(
+    r"[,;]?\s*\b(" + "|".join(re.escape(w) for w in INLINE_PUNCTUATION) + r")\b[.,!?]?",
+    re.IGNORECASE,
+)
 _COMMAND_TRAILING_PUNCTUATION = ".,!?"
 _LITERAL_PREFIX = re.compile(r"^(\S+)\s+(.+)$", re.DOTALL)
 
@@ -102,8 +116,10 @@ class TranscriptPostprocessor:
         replacement_rules: Iterable[PhraseRule] = (),
         voice_macros: Iterable[PhraseRule] = (),
         voice_commands_enabled: bool = True,
+        inline_commands: bool = False,
     ) -> None:
         self.voice_commands_enabled = voice_commands_enabled
+        self.inline_commands = inline_commands
         self._commands = {
             _normalize_command(rule.spoken): rule.output for rule in BUILTIN_VOICE_COMMANDS
         }
@@ -148,9 +164,27 @@ class TranscriptPostprocessor:
             if command is not None:
                 return command
 
+        if self.voice_commands_enabled and self.inline_commands:
+            cleaned = _apply_inline_punctuation(cleaned)
         if self._replacement_trie is None:
             return cleaned
         return _apply_replacements(cleaned, self._replacement_trie)
+
+
+def _apply_inline_punctuation(text: str) -> str:
+    """Turn "hello comma world" into "hello, world".
+
+    Opt-in because it cannot tell "the period of time" from a command. Only the
+    seven punctuation words are touched, and ASR's own punctuation around them
+    is absorbed so the mark is not doubled.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        return INLINE_PUNCTUATION[match.group(1).lower()]
+
+    result = _INLINE_PATTERN.sub(replace, text)
+    # Restore the space that followed the removed word: "hello,world" -> "hello, world".
+    return re.sub(r"([,;:.!?])(?=[A-Za-z0-9])", r"\1 ", result)
 
 
 def _normalize_hallucination(text: str) -> str:

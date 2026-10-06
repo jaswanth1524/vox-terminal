@@ -6,6 +6,17 @@ from dataclasses import dataclass
 # Consecutive dictations into the same app within this window are joined with a
 # space, so "first part" then "second part" never lands as "first partsecond".
 JOIN_WINDOW_SECONDS = 30.0
+# ASR capitalizes every utterance. When a dictation continues an unfinished
+# sentence, only these function words are lowercased; anything else (names,
+# "I", acronyms) keeps its capital because it may be a proper noun.
+CONTINUATION_WORDS = frozenset(
+    {
+        "A", "Also", "An", "And", "As", "At", "Because", "But", "By", "For", "From",
+        "If", "In", "Into", "It", "Of", "On", "Or", "So", "That", "The", "Then",
+        "To", "Which", "While", "With",
+    }
+)  # fmt: skip
+SENTENCE_ENDINGS = ".!?…:"
 # Undo only acts on a fresh insertion the user can still see.
 UNDO_WINDOW_SECONDS = 60.0
 
@@ -33,7 +44,16 @@ def spaced(text: str, previous: Insertion | None, pid: int | None, now: float) -
         or not text[0].isalnum()
     ):
         return text
-    return " " + text
+    return " " + _continue_sentence(text, previous.text)
+
+
+def _continue_sentence(text: str, previous_text: str) -> str:
+    if previous_text.rstrip()[-1:] in SENTENCE_ENDINGS:
+        return text
+    first_word = text.split(maxsplit=1)[0].rstrip(",;")
+    if first_word not in CONTINUATION_WORDS:
+        return text
+    return text[0].lower() + text[1:]
 
 
 def _deletes_as_one_backspace(character: str) -> bool:

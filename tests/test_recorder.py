@@ -156,7 +156,13 @@ class RecorderTests(unittest.TestCase):
             mock.patch("dictate.recorder.sd.query_devices"),
             mock.patch("dictate.recorder.sd.InputStream", return_value=stream) as input_stream,
         ):
-            recorder = Recorder(sample_rate=10, max_seconds=2, persistent=True, preroll_seconds=0.4)
+            recorder = Recorder(
+                sample_rate=10,
+                max_seconds=2,
+                persistent=True,
+                preroll_seconds=0.4,
+                default_input_name=lambda: None,
+            )
             recorder.open()
             flags = sd.CallbackFlags()
             # Idle audio fills the 4-sample ring; only the newest 4 survive.
@@ -191,7 +197,7 @@ class RecorderTests(unittest.TestCase):
             mock.patch("dictate.recorder.sd.query_devices", return_value=[]),
             mock.patch("dictate.recorder.sd.InputStream"),
         ):
-            recorder = Recorder(persistent=True)
+            recorder = Recorder(persistent=True, default_input_name=lambda: None)
             recorder.open()
             terminate.reset_mock()  # the refresh before opening was allowed
 
@@ -209,7 +215,7 @@ class RecorderTests(unittest.TestCase):
             mock.patch("dictate.recorder.sd.query_devices"),
             mock.patch("dictate.recorder.sd.InputStream", side_effect=streams) as input_stream,
         ):
-            recorder = Recorder(persistent=True)
+            recorder = Recorder(persistent=True, default_input_name=lambda: None)
             recorder.open()
             recorder._last_audio_at = time.monotonic() - 30  # device went silent
 
@@ -234,6 +240,43 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(recorder.read_new_audio().size, 4)  # VAD still sees everything
         recorder._recording = False
         self.assertEqual(recorder.level(), 0.0)
+
+    def test_kept_open_stream_follows_a_new_default_input(self) -> None:
+        streams = [mock.Mock(), mock.Mock()]
+        current = {"name": "MacBook Air Microphone"}
+        with (
+            mock.patch("dictate.recorder.refresh_devices"),
+            mock.patch(
+                "dictate.recorder.sd.query_devices",
+                side_effect=lambda **_k: {"name": current["name"]},
+            ),
+            mock.patch("dictate.recorder.sd.InputStream", side_effect=streams) as input_stream,
+            mock.patch("dictate.recorder.DEFAULT_INPUT_POLL_SECONDS", 0.001),
+        ):
+            recorder = Recorder(persistent=True, default_input_name=lambda: current["name"])
+            recorder.open()
+            current["name"] = "AirPods"  # macOS switched the default input
+            self.assertTrue(recorder._device_changed.wait(2))
+
+            with self.assertLogs(level="WARNING") as logs:
+                recorder.start()
+            recorder.stop()
+            recorder.close()
+
+        self.assertEqual(input_stream.call_count, 2)
+        self.assertIn("switched to a new default input", "\n".join(logs.output))
+        self.assertEqual(recorder._opened_device_name, "AirPods")
+
+    def test_named_device_is_not_watched(self) -> None:
+        with (
+            mock.patch("dictate.recorder.refresh_devices"),
+            mock.patch("dictate.recorder.sd.query_devices", return_value=[]),
+            mock.patch("dictate.recorder.sd.InputStream"),
+        ):
+            recorder = Recorder(persistent=True, device="USB Mic", default_input_name=lambda: "x")
+            recorder.open()
+            self.assertIsNone(recorder._watch_stop)
+            recorder.close()
 
 
 if __name__ == "__main__":

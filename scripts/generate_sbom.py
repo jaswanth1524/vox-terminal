@@ -38,6 +38,8 @@ _KNOWN_SPDX_IDS = {
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
     "MPL-2.0",
     "PSF-2.0",
     "0BSD",
@@ -269,6 +271,46 @@ def is_known_spdx_expression(text: str) -> bool:
     return len(tokens) % 2 == 1
 
 
+def license_from_texts(license_text: str, source_header: str = "") -> str | None:
+    """Recognize a few standard license texts shipped in a package's dist-info."""
+
+    text = " ".join(license_text.split())
+    if (
+        "Redistributions of source code must retain" in text
+        and "Redistributions in binary form must reproduce" in text
+    ):
+        return "BSD-3-Clause" if "Neither the name" in text else "BSD-2-Clause"
+    if "GNU LESSER GENERAL PUBLIC LICENSE" in text and "Version 3" in text:
+        # The license text never says "or later"; the project's own notice does.
+        header = " ".join(line.strip().lstrip("#*").strip() for line in source_header.splitlines())
+        return "LGPL-3.0-or-later" if "any later version" in header else "LGPL-3.0-only"
+    return None
+
+
+def _license_from_distribution(distribution: metadata.Distribution) -> str | None:
+    files = list(distribution.files or [])
+    texts = [
+        file.read_text() or ""
+        for file in files
+        if any(word in file.name.upper() for word in ("LICENSE", "LICENCE", "COPYING"))
+    ]
+    if not texts:
+        return None
+    header = next(
+        (
+            "".join((file.read_text() or "").splitlines(keepends=True)[:30])
+            for file in files
+            if file.name == "__init__.py" and len(file.parts) == 2
+        ),
+        "",
+    )
+    for text in texts:
+        found = license_from_texts(text, header)
+        if found is not None:
+            return found
+    return None
+
+
 def _python_runtime_record(app: Path) -> dict[str, object] | None:
     version = platform.python_version()
     major_minor = ".".join(version.split(".")[:2])
@@ -309,6 +351,11 @@ def _package_record(
         f"{canonical_name}-{version}",
     )
     license_declared, license_comment = declared_license(distribution.metadata)
+    if license_declared == "NOASSERTION":
+        from_files = _license_from_distribution(distribution)
+        if from_files is not None:
+            license_declared = from_files
+            license_comment = f"Identified from the bundled license text; {license_comment}"
     installed_tags = {
         line.removeprefix("Tag: ").strip()
         for line in (distribution.read_text("WHEEL") or "").splitlines()

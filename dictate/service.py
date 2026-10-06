@@ -24,6 +24,7 @@ from .hotkey import HotkeyCallbacks, HotkeyListener, hotkey_title  # noqa: E402
 from .injector import (  # noqa: E402
     InjectionError,
     TextInjector,
+    accessibility_trusted,
     build_injector,
     delete_backward,
     frontmost_pid,
@@ -85,6 +86,7 @@ class DictateService:
             replacement_rules=config.replacement_rules,
             voice_macros=config.voice_macros,
             voice_commands_enabled=config.voice_commands_enabled,
+            inline_commands=config.inline_voice_commands,
         )
         self.vad_auto_stop = vad_auto_stop or StreamingEnergyVad(
             silence_seconds=config.vad_silence_seconds,
@@ -164,8 +166,10 @@ class DictateService:
                 on_release=self._on_hotkey_release,
                 on_no_events=self._warn_input_monitoring,
                 on_cancel=self._cancel_recording,
+                should_swallow_escape=lambda: self.recorder.is_recording,
             ),
             hotkey=self.config.hotkey,
+            can_intercept=accessibility_trusted,
         )
         try:
             self._listener.start()
@@ -245,15 +249,22 @@ class DictateService:
                     restore_clipboard=config.restore_clipboard,
                     restore_delay_seconds=config.clipboard_restore_delay_ms / 1000,
                 )
-            if (old.replacement_rules, old.voice_macros, old.voice_commands_enabled) != (
+            if (
+                old.replacement_rules,
+                old.voice_macros,
+                old.voice_commands_enabled,
+                old.inline_voice_commands,
+            ) != (
                 config.replacement_rules,
                 config.voice_macros,
                 config.voice_commands_enabled,
+                config.inline_voice_commands,
             ):
                 self.postprocessor = TranscriptPostprocessor(
                     replacement_rules=config.replacement_rules,
                     voice_macros=config.voice_macros,
                     voice_commands_enabled=config.voice_commands_enabled,
+                    inline_commands=config.inline_voice_commands,
                 )
             if (
                 old.vad_silence_seconds,

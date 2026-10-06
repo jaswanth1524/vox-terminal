@@ -69,6 +69,8 @@ class AppConfig:
     initial_prompt: str | None = None
     custom_vocabulary: tuple[str, ...] = ()
     voice_commands_enabled: bool = True
+    # Opt-in: also treat "comma", "period", ... spoken mid-sentence as punctuation.
+    inline_voice_commands: bool = False
     replacement_rules: tuple[PhraseRule, ...] = ()
     voice_macros: tuple[PhraseRule, ...] = ()
     history_size: int = 20

@@ -117,8 +117,11 @@ Vox Terminal runs in the menu bar and does not open a Dock window.
 5. The transcript is pasted and the icon returns to 🎙️.
 
 Press **Esc** while recording to discard the recording without transcribing it
-(the Esc key also reaches the focused app). Consecutive dictations into the same
-app within 30 seconds are joined with a space. Say **"delete that"** (or "scratch
+(Esc is swallowed while recording when Accessibility is granted, so the focused
+app never sees it; otherwise it also reaches the app). Consecutive dictations into the same
+app within 30 seconds are joined with a space; a continuation that starts with a
+common function word ("And", "The", "To", ...) is lowercased when the previous
+dictation did not end a sentence. Say **"delete that"** (or "scratch
 that") on its own, or choose **Undo Last Dictation**, to remove the previous
 dictation; undo only runs in the same app within a minute, and refuses
 multi-line text or emoji, where Backspace counts are unreliable.
@@ -131,7 +134,8 @@ Menu-bar states:
 - ⚠️ Setup or permission problem
 
 The menu also provides Settings, Diagnostics, Logs, transcript History, Clear
-History, Performance Report, Reset Performance Data, Start at Login, and Quit.
+History, Performance Report (which includes lifetime dictation count and minutes of
+audio, numbers only), Reset Performance Data, Start at Login, and Quit.
 History is kept only in memory and is cleared when the app quits or restarts
 after a Settings change. A transcript is added to History before it is pasted,
 so text that could not be pasted is still recoverable there.
@@ -218,10 +222,10 @@ default. The device list is refreshed before every recording, so headsets that
 connect after launch are picked up. `keep_microphone_open = true` keeps the
 input stream running with a 0.3-second pre-roll so the first syllable is never
 clipped; macOS then shows its microphone indicator the whole time Vox Terminal
-runs. It is off by default. While the stream stays open the device list is not
-re-scanned, so a newly connected headset is used after the next Settings save or
-restart (or automatically if the open stream stops delivering audio), and the
-start sound can be audible in the recording.
+runs. It is off by default. If you leave `input_device` empty, the kept-open
+stream follows macOS when the default input changes (it reopens before the next
+recording); a named device is used as long as it stays connected. The start
+sound can be audible in the recording.
 
 While recording, the menu-bar icon shows a live input level after 🔴.
 `live_preview = true` (Parakeet only, off by default) shows an approximate
@@ -231,6 +235,11 @@ extra GPU time while you speak, stops updating after 30 seconds, and can add up
 to about 0.2 seconds after release when a preview update is still running.
 
 ### Voice commands and replacements
+
+Set `inline_voice_commands = true` (off by default) to also turn spoken
+`comma`, `period`, `question mark`, `exclamation mark`, `colon`, and `semicolon`
+into punctuation inside a sentence. It cannot tell "the period of time" from a
+command, which is why it is opt-in.
 
 Voice commands match only a complete utterance, ignoring capitalization and
 trailing sentence punctuation. Built-in commands include `new line`,

@@ -59,6 +59,28 @@ class LicenseTests(unittest.TestCase):
                 self.assertFalse(sbom.is_known_spdx_expression(text))
 
 
+class LicenseTextTests(unittest.TestCase):
+    BSD = (
+        "Redistributions of source code must retain the above copyright notice. "
+        "Redistributions in binary form must reproduce the above copyright notice."
+    )
+
+    def test_distinguishes_bsd_variants(self) -> None:
+        self.assertEqual(sbom.license_from_texts(self.BSD), "BSD-2-Clause")
+        self.assertEqual(
+            sbom.license_from_texts(self.BSD + " 3. Neither the name of x may be used"),
+            "BSD-3-Clause",
+        )
+
+    def test_lgpl_version_scope_comes_from_source_header(self) -> None:
+        lgpl = "GNU LESSER GENERAL PUBLIC LICENSE\n Version 3, 29 June 2007"
+        later = "# either version 3 of the License, or (at your option) any\n# later version."
+
+        self.assertEqual(sbom.license_from_texts(lgpl, later), "LGPL-3.0-or-later")
+        self.assertEqual(sbom.license_from_texts(lgpl, "# version 3 only"), "LGPL-3.0-only")
+        self.assertIsNone(sbom.license_from_texts("Some other license"))
+
+
 class ArtifactTests(unittest.TestCase):
     def test_expands_compressed_wheel_tags(self) -> None:
         tags = sbom.wheel_tags("pynput-1.8.2-py2.py3-none-any.whl")

@@ -86,6 +86,41 @@ class HotkeyTests(unittest.TestCase):
 
         self.assertEqual(events, ["press", "release", "press"])
 
+    def test_escape_is_swallowed_only_when_it_cancelled_a_recording(self) -> None:
+        from Quartz import CGEventCreateKeyboardEvent, kCGEventKeyDown, kCGEventKeyUp
+
+        recording = {"active": True}
+        listener = HotkeyListener(
+            HotkeyCallbacks(
+                lambda: None,
+                lambda: None,
+                on_cancel=lambda: recording.update(active=False),
+                should_swallow_escape=lambda: recording["active"],
+            )
+        )
+        esc_down = CGEventCreateKeyboardEvent(None, 53, True)
+        esc_up = CGEventCreateKeyboardEvent(None, 53, False)
+        letter = CGEventCreateKeyboardEvent(None, 0, True)
+
+        # pynput order: on_press runs first, then the intercept hook.
+        listener._handle_press(keyboard.Key.esc)
+        self.assertIsNone(listener._intercept(kCGEventKeyDown, esc_down))
+        self.assertIsNone(listener._intercept(kCGEventKeyUp, esc_up))
+        self.assertIs(listener._intercept(kCGEventKeyDown, letter), letter)
+
+        listener._handle_press(keyboard.Key.esc)  # idle: Esc reaches the app
+        self.assertIs(listener._intercept(kCGEventKeyDown, esc_down), esc_down)
+
+    def test_intercepts_only_when_accessibility_allows_an_active_tap(self) -> None:
+        callbacks = HotkeyCallbacks(lambda: None, lambda: None, should_swallow_escape=lambda: True)
+        for trusted, expect_intercept in ((True, True), (False, False)):
+            with (
+                self.subTest(trusted=trusted),
+                mock.patch("dictate.hotkey.keyboard.Listener") as native,
+            ):
+                HotkeyListener(callbacks, can_intercept=lambda trusted=trusted: trusted).start()
+                self.assertEqual("darwin_intercept" in native.call_args.kwargs, expect_intercept)
+
 
 if __name__ == "__main__":
     unittest.main()
