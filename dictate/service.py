@@ -43,6 +43,8 @@ AUDIO_STALL_SECONDS = 2.0
 # In hybrid mode a press shorter than this latches recording on (tap); a longer
 # hold behaves like push-to-talk and stops on release.
 HYBRID_TAP_SECONDS = 0.3
+# Shortest gap between VAD passes when the recorder signals every audio block.
+VAD_MIN_INTERVAL_SECONDS = 0.05
 # Live preview cadence, and the audio length after which it stops updating:
 # each streaming step re-reads a growing context, so cost rises with length.
 PREVIEW_INTERVAL_SECONDS = 0.5
@@ -160,19 +162,8 @@ class DictateService:
             self._set_status(ServiceStatus.ERROR)
             return False
 
-        self._listener = HotkeyListener(
-            HotkeyCallbacks(
-                on_press=self._on_hotkey_press,
-                on_release=self._on_hotkey_release,
-                on_no_events=self._warn_input_monitoring,
-                on_cancel=self._cancel_recording,
-                should_swallow_escape=lambda: self.recorder.is_recording,
-            ),
-            hotkey=self.config.hotkey,
-            can_intercept=accessibility_trusted,
-        )
         try:
-            self._listener.start()
+            self._listener = self._start_hotkey_listener(self.config.hotkey)
         except Exception as exc:
             logging.exception("Could not start global hotkey listener: %s", exc)
             self.last_error = f"Could not start the global hotkey: {exc}"
@@ -229,16 +220,61 @@ class DictateService:
                     close()
                 except Exception as exc:  # noqa: BLE001 - cleanup must not abort shutdown
                     logging.warning("Could not close transcription engine: %s", exc)
+        # The next service instance reloads this file, so pending timings land first.
+        if not self.latency_history.flush():
+            logging.warning("Timed out saving latency data during shutdown.")
         self._set_status(ServiceStatus.STOPPED)
+
+    def _start_hotkey_listener(self, hotkey: str) -> HotkeyListener:
+        listener = HotkeyListener(
+            HotkeyCallbacks(
+                on_press=self._on_hotkey_press,
+                on_release=self._on_hotkey_release,
+                on_no_events=self._warn_input_monitoring,
+                on_cancel=self._cancel_recording,
+                should_swallow_escape=lambda: self.recorder.is_recording,
+            ),
+            hotkey=hotkey,
+            can_intercept=accessibility_trusted,
+            dispatch_in_thread=True,
+        )
+        listener.start()
+        return listener
+
+    def _swap_hotkey_listener(self, hotkey: str) -> None:
+        old = self._listener
+        if old is None:
+            return  # not started yet; start() will use the new key
+        # Start the new listener first: if it fails, the old key keeps working
+        # and the caller falls back to a full restart.
+        self._listener = self._start_hotkey_listener(hotkey)
+        try:
+            old.stop()
+        except Exception as exc:  # noqa: BLE001 - the new listener is already live
+            logging.warning("Could not stop the previous hotkey listener: %s", exc)
+        logging.info("Hotkey changed to %s without reloading the model.", hotkey_title(hotkey))
 
     def reconfigure(self, config: AppConfig) -> None:
         """Apply settings that do not need a model reload to the running service."""
 
         if requires_engine_reload(self.config, config):
             raise ValueError("Engine settings changed; restart the service instead.")
+        if config.hotkey != self.config.hotkey:
+            # Outside the recording lock: stopping the old listener waits for its
+            # dispatch thread, which may itself need that lock.
+            self._swap_hotkey_listener(config.hotkey)
         with self._recording_lock:
             old = self.config
             self.config = config
+            if (old.language, old.whisper_initial_prompt) != (
+                config.language,
+                config.whisper_initial_prompt,
+            ):
+                # Whisper reads these per call; Parakeet has neither.
+                if hasattr(self.transcriber, "language"):
+                    self.transcriber.language = config.language  # type: ignore[attr-defined]
+                if hasattr(self.transcriber, "initial_prompt"):
+                    self.transcriber.initial_prompt = config.whisper_initial_prompt  # type: ignore[attr-defined]
             if (old.paste_mode, old.restore_clipboard, old.clipboard_restore_delay_ms) != (
                 config.paste_mode,
                 config.restore_clipboard,
@@ -368,21 +404,23 @@ class DictateService:
         signal.signal(signal.SIGINT, handle_signal)
         signal.signal(signal.SIGTERM, handle_signal)
 
-    def _on_hotkey_press(self) -> None:
+    def _on_hotkey_press(self, at: float | None = None) -> None:
         if self.config.mode in {"toggle", "hybrid"} and self.recorder.is_recording:
             self._press_started_at = None
             self._finish_recording("toggle stop")
             return
-        self._press_started_at = time.monotonic()
+        self._press_started_at = time.monotonic() if at is None else at
         self._begin_recording()
 
-    def _on_hotkey_release(self) -> None:
+    def _on_hotkey_release(self, at: float | None = None) -> None:
         if self.config.mode == "hold":
             self._finish_recording("hotkey release")
             return
         if self.config.mode != "hybrid" or self._press_started_at is None:
             return
-        held = time.monotonic() - self._press_started_at
+        # Key-event times, not handling times: opening the microphone on press
+        # must not turn a quick tap into a hold.
+        held = (time.monotonic() if at is None else at) - self._press_started_at
         self._press_started_at = None
         if held >= HYBRID_TAP_SECONDS:
             self._finish_recording("hotkey release")
@@ -466,7 +504,10 @@ class DictateService:
                 preview_thread = self._detach_preview()
         # Join outside the lock: the VAD thread may itself be waiting for it.
         self._join_vad_monitor(vad_thread)
-        self._join_preview(preview_thread)
+        # Never wait for the preview here: it exits on its own, and the final
+        # pass takes the model lock after any preview step still in flight.
+        del preview_thread
+        self._emit_preview(None)
         if recording is None:
             return
 
@@ -555,6 +596,9 @@ class DictateService:
     def _detach_vad_monitor(self) -> threading.Thread | None:
         if self._vad_stop_event is not None:
             self._vad_stop_event.set()
+            interrupt = getattr(self.recorder, "interrupt_wait", None)
+            if interrupt is not None:
+                interrupt()  # the monitor may be blocked waiting for audio
         thread = self._vad_thread
         self._vad_stop_event = None
         self._vad_thread = None
@@ -573,7 +617,25 @@ class DictateService:
         generation: int | None = None,
     ) -> None:
         logging.info("VAD auto-stop monitor started.")
-        while not stop_event.wait(self.config.vad_poll_seconds):
+        # Recorders that signal new audio wake this loop per audio block, so the
+        # stop fires as soon as the silence is long enough; the poll interval
+        # remains the upper bound between checks.
+        wait_for_audio = getattr(self.recorder, "wait_for_audio", None)
+        poll = self.config.vad_poll_seconds
+        # Audio blocks can arrive every few ms; batching them keeps the VAD
+        # thread off the recorder lock the realtime audio callback also takes.
+        min_interval = min(VAD_MIN_INTERVAL_SECONDS, poll)
+        last_pass = 0.0
+        while True:
+            if wait_for_audio is None:
+                if stop_event.wait(poll):
+                    return
+            else:
+                wait_for_audio(poll)
+                remaining = min_interval - (time.monotonic() - last_pass)
+                if (remaining > 0 and stop_event.wait(remaining)) or stop_event.is_set():
+                    return
+            last_pass = time.monotonic()
             if self._audio_input_stalled():
                 logging.warning(
                     "No audio from the input device for %.0fs; stopping recording.",
@@ -647,6 +709,10 @@ class DictateService:
                 # Never run MLX alongside a final transcription; retry next tick.
                 if not self._transcribing.acquire(blocking=False):
                     continue
+                if stop_event.is_set():
+                    # Released while waiting for the lock: leave it to the final pass.
+                    self._transcribing.release()
+                    break
                 try:
                     if stream is None:
                         stream = self.transcriber.open_preview()  # type: ignore[attr-defined]
@@ -662,6 +728,10 @@ class DictateService:
             if stream is not None:
                 # Lock-free: closing only drops buffers and never touches the model.
                 stream.close()
+            if self._preview_stop is None:
+                # Hide any text that raced past release, unless a newer
+                # recording's preview already owns the panel.
+                self._emit_preview(None)
 
     def _emit_preview(self, text: str | None) -> None:
         callback = self._preview_callback
@@ -708,8 +778,8 @@ class DictateService:
             finally:
                 self._settle_status()
         if sample is not None:
-            # The fsync of the timing file happens after the model is released,
-            # so a queued recording is never held up by disk I/O.
+            # Production histories write in the background, so a queued
+            # recording is never held up by the fsync of the timing file.
             self.latency_history.add(sample)
 
     def _run_job(
@@ -718,6 +788,17 @@ class DictateService:
         release_started_ns: int,
         finalized_ns: int,
     ) -> LatencySample | None:
+        threshold = self.config.silence_rms_threshold
+        rms = recording.rms
+        speech_detected = (
+            voiced_seconds(recording.audio, recording.sample_rate, silence_rms_threshold=threshold)
+            >= self.config.vad_min_speech_seconds
+        )
+        if rms <= threshold and not speech_detected:
+            # The postprocessor discards any transcript of such audio, so skip
+            # the model entirely for accidental and silent presses.
+            logging.info("No speech detected; skipped transcription.")
+            return None
         logging.info("Transcribing %.2fs of audio...", recording.duration_seconds)
         inference_started_ns = time.perf_counter_ns()
         transcript = self.transcriber.transcribe(recording.audio)
@@ -725,17 +806,9 @@ class DictateService:
         if self.postprocessor.undo_requested(transcript):
             self.undo_last_insertion()
             return None
-        speech_detected = (
-            voiced_seconds(
-                recording.audio,
-                recording.sample_rate,
-                silence_rms_threshold=self.config.silence_rms_threshold,
-            )
-            >= self.config.vad_min_speech_seconds
-        )
         cleaned = self.postprocessor.process(
             transcript,
-            rms=recording.rms,
+            rms=rms,
             silence_rms_threshold=self.config.silence_rms_threshold,
             speech_detected=speech_detected,
         )
@@ -758,13 +831,15 @@ class DictateService:
             postprocess_ms=(postprocess_finished_ns - inference_finished_ns) / 1_000_000,
             paste_ms=(paste_finished_ns - postprocess_finished_ns) / 1_000_000,
             total_ms=(paste_finished_ns - release_started_ns) / 1_000_000,
+            queue_ms=max(0.0, (inference_started_ns - finalized_ns) / 1_000_000),
         )
         logging.info(
-            "Latency engine=%s audio_ms=%.0f finalize_ms=%.1f inference_ms=%.1f "
+            "Latency engine=%s audio_ms=%.0f finalize_ms=%.1f queue_ms=%.1f inference_ms=%.1f "
             "postprocess_ms=%.1f paste_ms=%.1f total_ms=%.1f",
             sample.engine,
             sample.audio_ms,
             sample.finalize_ms,
+            sample.queue_ms,
             sample.inference_ms,
             sample.postprocess_ms,
             sample.paste_ms,

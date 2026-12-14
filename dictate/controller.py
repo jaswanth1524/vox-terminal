@@ -52,7 +52,10 @@ def _default_service_factory(config: AppConfig, history: TranscriptHistory) -> S
     return DictateService(
         config,
         history=history,
-        latency_history=LatencyHistory(storage_path=DEFAULT_PATHS.latency_file),
+        latency_history=LatencyHistory(
+            storage_path=DEFAULT_PATHS.latency_file,
+            background=True,
+        ),
     )
 
 

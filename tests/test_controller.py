@@ -187,10 +187,33 @@ class ControllerTests(unittest.TestCase):
             self.assertTrue(controller.start())
             first = controller._service
 
-            self.assertTrue(controller.apply_config(replace(controller.config, language="fr")))
+            self.assertTrue(
+                controller.apply_config(replace(controller.config, parakeet_beam_size=1))
+            )
 
             self.assertIsNot(controller._service, first)
             self.assertEqual(transcriber.loads, 2)
+            controller.stop()
+
+    def test_hotkey_and_language_changes_apply_without_a_model_reload(self) -> None:
+        transcriber = FakeTranscriber()
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch("dictate.service.HotkeyListener") as listener_class,
+            mock.patch("dictate.service.frontmost_pid", return_value=None),
+        ):
+            controller = self._real_service_controller(temp_dir, transcriber, FakeInjector())
+            self.assertTrue(controller.start())
+            first = controller._service
+            old_listener = listener_class.return_value
+
+            changed = replace(controller.config, hotkey="f13", language="fr")
+            self.assertTrue(controller.apply_config(changed))
+
+            self.assertIs(controller._service, first)
+            self.assertEqual(transcriber.loads, 1)
+            self.assertEqual(listener_class.call_args.kwargs["hotkey"], "f13")
+            old_listener.stop.assert_called()
             controller.stop()
 
     def test_history_survives_restart_and_follows_size_setting(self) -> None:

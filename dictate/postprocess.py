@@ -77,8 +77,10 @@ def voiced_seconds(
     usable = (audio.size // frame) * frame
     if usable == 0 or sample_rate <= 0:
         return 0.0
-    frames = audio[:usable].reshape(-1, frame).astype(np.float64, copy=False)
-    frame_rms = np.sqrt(np.mean(np.square(frames), axis=1))
+    # Square in the input precision (float32 from the recorder) and only
+    # accumulate in float64, instead of copying the whole recording to float64.
+    frames = audio[:usable].reshape(-1, frame)
+    frame_rms = np.sqrt(np.mean(np.square(frames), axis=1, dtype=np.float64))
     voiced = int(np.count_nonzero(frame_rms > silence_rms_threshold * VOICED_FRAME_RMS_FACTOR))
     return voiced * frame / sample_rate
 

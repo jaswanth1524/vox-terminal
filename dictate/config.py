@@ -179,12 +179,10 @@ ENGINE_FIELDS = frozenset(
         "parakeet_model",
         "parakeet_beam_size",
         "parakeet_quantization_bits",
-        "language",
-        "initial_prompt",
-        "custom_vocabulary",
-        "hotkey",
     }
 )
+# Not engine fields: the hotkey listener is swapped in place, and Whisper reads
+# its language and prompt (initial_prompt + custom_vocabulary) on every call.
 
 
 def requires_engine_reload(old: AppConfig, new: AppConfig) -> bool:

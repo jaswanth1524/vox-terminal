@@ -21,6 +21,9 @@ class LatencySample:
     postprocess_ms: float
     paste_ms: float
     total_ms: float
+    # Finalize to inference start: stop cue, queueing, and waiting for the model.
+    # Defaults to 0 so files written before this field existed still load.
+    queue_ms: float = 0.0
 
 
 class LatencyHistory:
@@ -29,13 +32,24 @@ class LatencyHistory:
         max_size: int = 100,
         *,
         storage_path: Path | None = None,
+        background: bool = False,
     ) -> None:
         self._samples: deque[LatencySample] = deque(maxlen=max_size)
         # Lifetime counters; unlike samples they are never capped. Numbers only.
         self._dictations = 0
         self._audio_ms = 0.0
         self._lock = threading.Lock()
+        # Serializes file writes with clear(), so a late write never resurrects
+        # a file the user just reset. Always taken before ``_lock``.
+        self._io_lock = threading.Lock()
         self._storage_path = storage_path
+        # With ``background``, add() never waits for the disk: a short-lived
+        # writer thread coalesces pending samples into one atomic write.
+        self._background = background
+        self._dirty = False
+        self._writer: threading.Thread | None = None
+        self._idle = threading.Event()
+        self._idle.set()
         if storage_path is not None:
             self._load()
 
@@ -44,7 +58,37 @@ class LatencyHistory:
             self._samples.append(sample)
             self._dictations += 1
             self._audio_ms += max(0.0, sample.audio_ms)
-            self._persist()
+            if self._storage_path is None:
+                return
+            if not self._background:
+                self._write(self._payload())
+                return
+            self._dirty = True
+            self._idle.clear()
+            if self._writer is None:
+                self._writer = threading.Thread(
+                    target=self._writer_loop,
+                    name="vox-latency-writer",
+                    daemon=True,
+                )
+                self._writer.start()
+
+    def flush(self, timeout: float = 2.0) -> bool:
+        """Wait until pending samples are on disk; False if that timed out."""
+
+        return self._idle.wait(timeout)
+
+    def _writer_loop(self) -> None:
+        while True:
+            with self._io_lock:
+                with self._lock:
+                    if not self._dirty:
+                        self._writer = None
+                        self._idle.set()
+                        return
+                    self._dirty = False
+                    payload = self._payload()
+                self._write(payload)
 
     def totals(self) -> tuple[int, float]:
         """(dictation count, minutes of audio) since the data was last reset."""
@@ -57,10 +101,12 @@ class LatencyHistory:
             return tuple(self._samples)
 
     def clear(self) -> None:
-        with self._lock:
-            self._samples.clear()
-            self._dictations = 0
-            self._audio_ms = 0.0
+        with self._io_lock:
+            with self._lock:
+                self._samples.clear()
+                self._dictations = 0
+                self._audio_ms = 0.0
+                self._dirty = False
             if self._storage_path is None:
                 return
             try:
@@ -74,6 +120,7 @@ class LatencyHistory:
             return "No latency samples yet."
         totals = sorted(sample.total_ms for sample in samples)
         inference = sorted(sample.inference_ms for sample in samples)
+        queued = sorted(sample.queue_ms for sample in samples)
         dictations, minutes = self.totals()
         lines = [
             f"Dictations: {dictations} ({minutes:.1f} min of audio)",
@@ -82,6 +129,7 @@ class LatencyHistory:
             f"Release-to-paste p95: {_percentile(totals, 95):.0f} ms",
             f"Inference p50: {_percentile(inference, 50):.0f} ms",
             f"Inference p95: {_percentile(inference, 95):.0f} ms",
+            f"Queue wait p50/p95: {_percentile(queued, 50):.0f}/{_percentile(queued, 95):.0f} ms",
             "",
             "By engine:",
         ]
@@ -125,16 +173,19 @@ class LatencyHistory:
             self._audio_ms = 0.0
             logging.warning("Ignoring invalid latency data in %s: %s", self._storage_path, exc)
 
-    def _persist(self) -> None:
-        if self._storage_path is None:
-            return
+    def _payload(self) -> str:
         payload = {
             "version": 1,
             "samples": [asdict(sample) for sample in self._samples],
             "totals": {"dictations": self._dictations, "audio_ms": round(self._audio_ms, 1)},
         }
+        return json.dumps(payload, separators=(",", ":"))
+
+    def _write(self, payload: str) -> None:
+        if self._storage_path is None:
+            return
         try:
-            atomic_write_text(self._storage_path, json.dumps(payload, separators=(",", ":")))
+            atomic_write_text(self._storage_path, payload)
         except OSError as exc:
             logging.warning("Could not persist latency data: %s", exc)
 
@@ -153,7 +204,10 @@ def _parse_sample(raw_sample: Any) -> LatencySample:
         "postprocess_ms",
         "paste_ms",
         "total_ms",
+        "queue_ms",
     ):
+        if field_name == "queue_ms" and field_name not in raw_sample:
+            continue  # optional: older files predate it
         value = raw_sample.get(field_name)
         if (
             isinstance(value, bool)

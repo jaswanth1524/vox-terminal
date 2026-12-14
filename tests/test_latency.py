@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from dictate.latency import LatencyHistory, LatencySample
 
@@ -99,6 +102,97 @@ class LatencyHistoryTests(unittest.TestCase):
             path.write_text(json.dumps(payload), encoding="utf-8")
 
             self.assertEqual(LatencyHistory(storage_path=path).totals(), (1, 1.0))
+
+    def test_queue_wait_round_trips_and_renders(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "latency.json"
+            history = LatencyHistory(storage_path=path)
+            history.add(replace(self.sample(), queue_ms=12.5))
+
+            restored = LatencyHistory(storage_path=path)
+
+            self.assertEqual(restored.samples()[0].queue_ms, 12.5)
+            self.assertIn("Queue wait p50/p95: 12/12 ms", restored.render())
+
+    def test_samples_written_before_queue_wait_still_load(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "latency.json"
+            LatencyHistory(storage_path=path).add(self.sample())
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            for raw in payload["samples"]:
+                del raw["queue_ms"]
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+            restored = LatencyHistory(storage_path=path)
+
+            self.assertEqual(len(restored.samples()), 1)
+            self.assertEqual(restored.samples()[0].queue_ms, 0.0)
+
+    def test_invalid_queue_wait_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "latency.json"
+            LatencyHistory(storage_path=path).add(self.sample())
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["samples"][0]["queue_ms"] = -1
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+            with self.assertLogs(level="WARNING"):
+                restored = LatencyHistory(storage_path=path)
+
+            self.assertEqual(restored.samples(), ())
+
+    def test_background_writes_land_after_flush(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "latency.json"
+            history = LatencyHistory(storage_path=path, background=True)
+            for total in (100.0, 200.0, 300.0):
+                history.add(self.sample(total=total))
+
+            self.assertTrue(history.flush())
+
+            restored = LatencyHistory(storage_path=path)
+            self.assertEqual([s.total_ms for s in restored.samples()], [100.0, 200.0, 300.0])
+            self.assertEqual(restored.totals()[0], 3)
+
+    def test_background_add_does_not_wait_for_the_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "latency.json"
+            history = LatencyHistory(storage_path=path, background=True)
+            release = threading.Event()
+            writes: list[str] = []
+
+            def slow_write(_path: Path, payload: str) -> None:
+                release.wait(5)
+                writes.append(payload)
+
+            with mock.patch("dictate.latency.atomic_write_text", side_effect=slow_write):
+                started = time.monotonic()
+                history.add(self.sample())
+                history.add(self.sample())
+                elapsed = time.monotonic() - started
+                self.assertFalse(history.flush(timeout=0.05))
+                release.set()
+                self.assertTrue(history.flush())
+
+            self.assertLess(elapsed, 1.0)
+            # Coalesced: never more writes than adds, and the last one holds both.
+            self.assertLessEqual(len(writes), 2)
+            self.assertEqual(len(json.loads(writes[-1])["samples"]), 2)
+
+    def test_clear_wins_over_a_pending_background_write(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "latency.json"
+            history = LatencyHistory(storage_path=path, background=True)
+            history.add(self.sample())
+            history.clear()
+
+            self.assertTrue(history.flush())
+
+            self.assertFalse(path.exists())
+            self.assertEqual(LatencyHistory(storage_path=path).samples(), ())
+
+    def test_flush_without_pending_writes_returns_immediately(self) -> None:
+        self.assertTrue(LatencyHistory(background=True).flush(timeout=0))
 
 
 if __name__ == "__main__":

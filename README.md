@@ -231,8 +231,9 @@ While recording, the menu-bar icon shows a live input level after 🔴.
 `live_preview = true` (Parakeet only, off by default) shows an approximate
 transcript in a small floating panel while you speak. The pasted text still
 comes from a full pass over the recording, so it is unaffected. The preview uses
-extra GPU time while you speak, stops updating after 30 seconds, and can add up
-to about 0.2 seconds after release when a preview update is still running.
+extra GPU time while you speak and stops updating after 30 seconds. Releasing
+the hotkey never waits for the preview: if a preview update is mid-step, the
+final pass starts as soon as that step ends.
 
 ### Voice commands and replacements
 
