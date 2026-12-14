@@ -21,6 +21,13 @@ for package in ("mlx", "mlx_whisper", "parakeet_mlx"):
     binaries.extend(package_binaries)
     hiddenimports.extend(package_hidden)
 hiddenimports.extend(["pynput.keyboard._darwin", "pynput.mouse._darwin"])
+# C++ headers and CMake files from the MLX wheel are only for building
+# extensions against it; the app never compiles anything.
+datas = [
+    (source, dest)
+    for source, dest in datas
+    if not (dest.startswith("mlx/include") or "/cmake" in dest or dest.startswith("mlx/share"))
+]
 
 analysis = Analysis(
     [str(ROOT / "scripts" / "vox_terminal_app.py")],
@@ -29,6 +36,14 @@ analysis = Analysis(
     datas=datas,
     hiddenimports=hiddenimports,
     excludes=[
+        # Pulled in only as optional imports (image support, CLI tooling,
+        # packaging); nothing in the app uses them.
+        "PIL",
+        "pygments",
+        "rich",
+        "setuptools",
+        "tkinter",
+        "typer",
         "librosa",
         "llvmlite",
         "numba",

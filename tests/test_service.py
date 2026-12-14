@@ -1106,6 +1106,81 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(recorder.stops, 1)
         self.assertGreaterEqual(fake_vad.calls, 1)
 
+    def test_dictation_during_model_load_runs_once_the_model_is_ready(self) -> None:
+        loading = threading.Event()
+        finish_load = threading.Event()
+
+        class SlowLoad(FakeTranscriber):
+            def load(self) -> None:
+                loading.set()
+                finish_load.wait(5)
+                super().load()
+
+        transcriber = SlowLoad()
+        injector = FakeInjector()
+        service = DictateService(
+            AppConfig(mode="hold", sounds=False, vad_auto_stop=False),
+            recorder=LoudRecorder(duration=1.0),  # type: ignore[arg-type]
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=injector,
+        )
+        statuses: list[str] = []
+        service.set_status_callback(statuses.append)
+        results: list[bool] = []
+
+        with mock.patch("dictate.service.HotkeyListener") as listener_class:
+            starter = threading.Thread(target=lambda: results.append(service.start()))
+            starter.start()
+            self.assertTrue(loading.wait(2))
+            listener_class.return_value.start.assert_called_once_with()  # already listening
+
+            service._on_hotkey_press()
+            service._on_hotkey_release()
+            time.sleep(0.05)
+            self.assertEqual(injector.injected, [])  # waits for the model
+            self.assertEqual(transcriber.calls, 0)
+
+            finish_load.set()
+            starter.join(2)
+            deadline = time.monotonic() + 2
+            while not injector.injected and time.monotonic() < deadline:
+                time.sleep(0.005)
+
+        self.assertEqual(results, [True])
+        self.assertEqual(injector.injected, ["hello"])
+        self.assertLess(statuses.index("loading"), statuses.index("recording"))
+        self.assertEqual(service.status, "idle")
+        service.stop()
+
+    def test_cancel_during_model_load_returns_to_loading(self) -> None:
+        finish_load = threading.Event()
+
+        class SlowLoad(FakeTranscriber):
+            def load(self) -> None:
+                finish_load.wait(5)
+
+        service = DictateService(
+            AppConfig(mode="toggle", sounds=False, vad_auto_stop=False),
+            recorder=LoudRecorder(duration=1.0),  # type: ignore[arg-type]
+            transcriber=SlowLoad(),  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+        with mock.patch("dictate.service.HotkeyListener"):
+            starter = threading.Thread(target=service.start)
+            starter.start()
+            deadline = time.monotonic() + 2
+            while service._listener is None and time.monotonic() < deadline:
+                time.sleep(0.005)
+
+            service._on_hotkey_press()
+            service._cancel_recording()
+            self.assertEqual(service.status, "loading")
+
+            finish_load.set()
+            starter.join(2)
+        self.assertEqual(service.status, "idle")
+        service.stop()
+
     def test_start_reports_missing_model(self) -> None:
         class MissingModel(FakeTranscriber):
             def load(self) -> None:
@@ -1117,11 +1192,15 @@ class ServiceTests(unittest.TestCase):
             injector=FakeInjector(),
         )
 
-        with self.assertLogs(level="ERROR"):
+        with (
+            mock.patch("dictate.service.HotkeyListener"),
+            self.assertLogs(level="ERROR"),
+        ):
             self.assertFalse(service.start())
 
         self.assertEqual(service.status, "error")
         self.assertEqual(service.last_error, "model not cached")
+        service.stop()
 
     def test_start_reports_unexpected_model_failure(self) -> None:
         class BrokenModel(FakeTranscriber):
@@ -1134,10 +1213,14 @@ class ServiceTests(unittest.TestCase):
             injector=FakeInjector(),
         )
 
-        with self.assertLogs(level="ERROR"):
+        with (
+            mock.patch("dictate.service.HotkeyListener"),
+            self.assertLogs(level="ERROR"),
+        ):
             self.assertFalse(service.start())
 
         self.assertIn("metal unavailable", service.last_error or "")
+        service.stop()
 
     def test_start_reports_hotkey_listener_failure(self) -> None:
         service = DictateService(

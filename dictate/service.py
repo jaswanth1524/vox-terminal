@@ -110,6 +110,8 @@ class DictateService:
         self._transcribing = threading.Lock()
         self._jobs: queue.SimpleQueue[_TranscriptionJob | None] = queue.SimpleQueue()
         self._queued_jobs = 0
+        # True while start() loads the model; recordings are accepted meanwhile.
+        self._loading = False
         self._worker: threading.Thread | None = None
         self._shutdown = threading.Event()
         self._listener: HotkeyListener | None = None
@@ -147,25 +149,10 @@ class DictateService:
 
     def start(self) -> bool:
         self.last_error = None
+        self._loading = True
         self._set_status(ServiceStatus.LOADING)
-        try:
-            logging.info(
-                "Loading %s model once at startup: %s",
-                self.config.engine,
-                self.config.selected_model,
-            )
-            self.transcriber.load()
-        except ModelUnavailableError as exc:
-            logging.error("%s", exc)
-            self.last_error = str(exc)
-            self._set_status(ServiceStatus.ERROR)
-            return False
-        except Exception as exc:
-            logging.exception("Model startup failed: %s", exc)
-            self.last_error = f"Model startup failed: {exc}"
-            self._set_status(ServiceStatus.ERROR)
-            return False
-
+        # Listen before loading the model: dictation can start right away, and
+        # recordings queue behind the model lock until the model is ready.
         try:
             self._listener = self._start_hotkey_listener(self.config.hotkey)
         except Exception as exc:
@@ -173,9 +160,30 @@ class DictateService:
             self.last_error = f"Could not start the global hotkey: {exc}"
             self._set_status(ServiceStatus.ERROR)
             return False
-
         self._open_persistent_microphone()
-        self._set_status(ServiceStatus.IDLE)
+
+        with self._transcribing:
+            try:
+                logging.info(
+                    "Loading %s model once at startup: %s",
+                    self.config.engine,
+                    self.config.selected_model,
+                )
+                self.transcriber.load()
+            except ModelUnavailableError as exc:
+                logging.error("%s", exc)
+                self.last_error = str(exc)
+                self._set_status(ServiceStatus.ERROR)
+                return False
+            except Exception as exc:
+                logging.exception("Model startup failed: %s", exc)
+                self.last_error = f"Model startup failed: {exc}"
+                self._set_status(ServiceStatus.ERROR)
+                return False
+            finally:
+                self._loading = False
+
+        self._settle_status()
         logging.info("Vox Terminal is ready. Hotkey mode: %s.", self.config.mode)
         return True
 
@@ -869,7 +877,7 @@ class DictateService:
             if self._queued_jobs > 0:
                 self._set_status(ServiceStatus.TRANSCRIBING)
                 return
-            self._set_status(ServiceStatus.IDLE)
+            self._set_status(ServiceStatus.LOADING if self._loading else ServiceStatus.IDLE)
 
     def _load_sound(self, sound_path: str) -> Any:
         sound = self._sounds.get(sound_path)

@@ -15,7 +15,6 @@ from .history import HistoryEntry, preview
 from .hud import PreviewHud, level_bar
 from .paths import DEFAULT_PATHS
 from .permissions import PermissionReport, check_all, request
-from .settings import SettingsDialog
 
 if TYPE_CHECKING:
     from .config import AppConfig
@@ -305,6 +304,10 @@ class DictateMenuBar(rumps.App):
         if config is None:
             return
         try:
+            # Imported on first use: it pulls in numpy and PortAudio, which
+            # would otherwise delay the menu-bar icon at launch.
+            from .settings import SettingsDialog
+
             updated = SettingsDialog(config).run()
         except Exception as exc:  # noqa: BLE001 - UI boundary
             rumps.alert(title="Vox Terminal", message=f"Could not open settings: {exc}")
