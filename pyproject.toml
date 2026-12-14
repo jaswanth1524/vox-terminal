@@ -14,7 +14,7 @@ dependencies = [
     "huggingface-hub>=1.22,<2",
     "mlx-whisper==0.4.3",
     "numpy",
-    "parakeet-mlx==0.5.2",
+    "parakeet-mlx==0.8.0",
     "pynput",
     "pyobjc-core",
     "pyobjc-framework-ApplicationServices",
