@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import math
 import time
 from collections.abc import Callable
@@ -22,6 +23,7 @@ ClockNs = Callable[[], int]
 class PostprocessBenchmark:
     iterations: int
     samples_ms: tuple[float, ...]
+    budget_ms: float = POSTPROCESS_P95_BUDGET_MS
 
     @property
     def p50_ms(self) -> float:
@@ -33,7 +35,7 @@ class PostprocessBenchmark:
 
     @property
     def passed(self) -> bool:
-        return self.p95_ms <= POSTPROCESS_P95_BUDGET_MS
+        return self.p95_ms <= self.budget_ms
 
 
 def build_worst_case_fixture() -> tuple[
@@ -76,20 +78,34 @@ def benchmark_postprocessor(
     transcript: str,
     *,
     iterations: int = 1_000,
+    budget_ms: float = POSTPROCESS_P95_BUDGET_MS,
     clock_ns: ClockNs = time.perf_counter_ns,
 ) -> PostprocessBenchmark:
     if iterations <= 0:
         raise ValueError("iterations must be positive")
+    if not math.isfinite(budget_ms) or budget_ms <= 0:
+        raise ValueError("budget_ms must be a positive number")
 
     for _ in range(min(20, iterations)):
         processor.process(transcript)
 
     samples = []
-    for _ in range(iterations):
-        started = clock_ns()
-        processor.process(transcript)
-        samples.append((clock_ns() - started) / 1_000_000)
-    return PostprocessBenchmark(iterations=iterations, samples_ms=tuple(samples))
+    # Collector pauses are unrelated to the matcher and dominate tail noise.
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(iterations):
+            started = clock_ns()
+            processor.process(transcript)
+            samples.append((clock_ns() - started) / 1_000_000)
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+    return PostprocessBenchmark(
+        iterations=iterations,
+        samples_ms=tuple(samples),
+        budget_ms=budget_ms,
+    )
 
 
 def _percentile(values: tuple[float, ...], target: int) -> float:

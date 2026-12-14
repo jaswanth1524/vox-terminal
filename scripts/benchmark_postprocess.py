@@ -19,6 +19,12 @@ from dictate.postprocess_benchmark import (
 def main() -> int:
     parser = argparse.ArgumentParser(description="Benchmark deterministic transcript rules")
     parser.add_argument("--iterations", type=int, default=1_000)
+    parser.add_argument(
+        "--budget-ms",
+        type=float,
+        default=POSTPROCESS_P95_BUDGET_MS,
+        help="p95 budget in milliseconds; CI raises it for slower shared runners",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
@@ -34,6 +40,7 @@ def main() -> int:
         processor,
         transcript,
         iterations=args.iterations,
+        budget_ms=args.budget_ms,
     )
     rejected_rules, rejected_transcript = build_rejected_output_heavy_fixture()
     try:
@@ -50,6 +57,7 @@ def main() -> int:
         rejected_processor,
         rejected_transcript,
         iterations=args.iterations,
+        budget_ms=args.budget_ms,
     )
     passed = result.passed and rejected_result.passed
     payload = {
@@ -63,7 +71,7 @@ def main() -> int:
         "p50_ms": result.p50_ms,
         "p95_ms": result.p95_ms,
         "rejected_output_heavy_p95_ms": rejected_result.p95_ms,
-        "budget_ms": POSTPROCESS_P95_BUDGET_MS,
+        "budget_ms": args.budget_ms,
         "passed": passed,
     }
     if args.json:
@@ -71,7 +79,7 @@ def main() -> int:
     else:
         print(
             f"postprocess: p50={result.p50_ms:.3f}ms p95={result.p95_ms:.3f}ms "
-            f"budget={POSTPROCESS_P95_BUDGET_MS:.1f}ms"
+            f"budget={args.budget_ms:.1f}ms"
         )
         print(f"rejected output-heavy shape: p95={rejected_result.p95_ms:.3f}ms")
         print("PASS" if passed else "FAIL")

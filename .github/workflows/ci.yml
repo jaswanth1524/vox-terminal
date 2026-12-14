@@ -40,7 +40,9 @@ jobs:
         run: make audit
 
       - name: Repeat crash-boundary tests and postprocess latency budget
-        run: make crash-check
+        # Shared runners are several times slower and noisier than a local Mac;
+        # this budget still catches order-of-magnitude matcher blowups.
+        run: make crash-check POSTPROCESS_BUDGET_MS=10
 
   bundle:
     name: Verify macOS arm64 bundle

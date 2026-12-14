@@ -1,4 +1,6 @@
 PERFORMANCE_ITERATIONS ?= 100
+# Local p95 budget; CI overrides it for slower shared runners.
+POSTPROCESS_BUDGET_MS ?= 2.0
 
 .PHONY: setup lint typecheck test coverage audit check crash-check benchmark performance icon app install release-check verify release clean
 
@@ -31,7 +33,7 @@ check: lint typecheck coverage
 
 crash-check:
 	uv run --frozen python scripts/crash_feedback.py
-	uv run --frozen python scripts/benchmark_postprocess.py
+	uv run --frozen python scripts/benchmark_postprocess.py --budget-ms $(POSTPROCESS_BUDGET_MS)
 
 benchmark:
 	uv run --frozen python scripts/benchmark_latency.py
