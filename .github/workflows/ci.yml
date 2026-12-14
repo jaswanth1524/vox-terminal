@@ -17,7 +17,7 @@ jobs:
   source:
     name: Source gates
     # MLX and PyObjC wheels are macOS arm64 only, so even source checks need it.
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
 
     steps:
@@ -45,7 +45,7 @@ jobs:
   bundle:
     name: Verify macOS arm64 bundle
     needs: source
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
 
     steps:
