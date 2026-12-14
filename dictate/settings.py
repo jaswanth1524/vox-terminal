@@ -231,6 +231,28 @@ class SettingsForm:
     vocabulary: str
     replacements: str
     voice_macros: str
+    # Advanced numeric fields as typed; None keeps the current value.
+    vad_silence_seconds: str | None = None
+    vad_min_speech_seconds: str | None = None
+    max_recording_seconds: str | None = None
+    clipboard_restore_delay_ms: str | None = None
+
+
+def _number(text: str | None, current: float, label: str, *, integer: bool = False) -> float:
+    if text is None:
+        return current
+    cleaned = text.strip()
+    try:
+        return int(cleaned) if integer else float(cleaned)
+    except ValueError:
+        kind = "a whole number" if integer else "a number"
+        raise ValueError(f"{label} must be {kind}, not {cleaned!r}") from None
+
+
+def save_button_title(config: AppConfig, engine: str) -> str:
+    """Only an engine switch reloads the model; everything else applies in place."""
+
+    return "Save & Restart" if engine != config.engine else "Save"
 
 
 def config_from_form(config: AppConfig, form: SettingsForm) -> AppConfig:
@@ -260,12 +282,34 @@ def config_from_form(config: AppConfig, form: SettingsForm) -> AppConfig:
         inline_voice_commands=form.inline_voice_commands,
         replacement_rules=parse_phrase_rules(form.replacements, "Replacements"),
         voice_macros=parse_phrase_rules(form.voice_macros, "Voice macros"),
+        vad_silence_seconds=_number(
+            form.vad_silence_seconds, config.vad_silence_seconds, "Auto-stop silence"
+        ),
+        vad_min_speech_seconds=_number(
+            form.vad_min_speech_seconds, config.vad_min_speech_seconds, "Minimum speech"
+        ),
+        max_recording_seconds=int(
+            _number(
+                form.max_recording_seconds,
+                config.max_recording_seconds,
+                "Maximum recording",
+                integer=True,
+            )
+        ),
+        clipboard_restore_delay_ms=int(
+            _number(
+                form.clipboard_restore_delay_ms,
+                config.clipboard_restore_delay_ms,
+                "Clipboard restore delay",
+                integer=True,
+            )
+        ),
     )
     validate_config(updated)
     return updated
 
 
-def _label(text: str, x: float, y: float, width: float = 130) -> NSTextField:
+def _label(text: str, x: float, y: float, width: float = 150) -> NSTextField:
     label = NSTextField.labelWithString_(text)
     label.setFrame_(NSMakeRect(x, y, width, 24))
     return label
@@ -349,7 +393,7 @@ class SettingsDialog:
         self.accepted = False
         self.updated_config: AppConfig | None = None
         self.window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-            NSMakeRect(0, 0, 640, 660),
+            NSMakeRect(0, 0, 640, 732),
             NSWindowStyleMaskTitled | NSWindowStyleMaskClosable,
             NSBackingStoreBuffered,
             False,
@@ -358,45 +402,45 @@ class SettingsDialog:
         self.window.center()
         content = self.window.contentView()
 
-        content.addSubview_(_label("Speech engine", 24, 616))
+        content.addSubview_(_label("Speech engine", 24, 688))
         self.engine = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(180, 616, 420, 26), False
+            NSMakeRect(180, 688, 420, 26), False
         )
         self.engine.addItemsWithTitles_(list(ENGINE_TITLES.values()))
         self.engine.selectItemWithTitle_(ENGINE_TITLES[config.engine])
         content.addSubview_(self.engine)
 
-        content.addSubview_(_label("Hotkey and mode", 24, 580))
+        content.addSubview_(_label("Hotkey and mode", 24, 652))
         self.hotkey = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(180, 580, 205, 26), False
+            NSMakeRect(180, 652, 205, 26), False
         )
         self.hotkey.addItemsWithTitles_(list(HOTKEY_TITLES.values()))
         self.hotkey.selectItemWithTitle_(HOTKEY_TITLES.get(config.hotkey, config.hotkey))
         content.addSubview_(self.hotkey)
         self.mode = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(395, 580, 205, 26), False
+            NSMakeRect(395, 652, 205, 26), False
         )
         self.mode.addItemsWithTitles_(list(MODE_TITLES.values()))
         self.mode.selectItemWithTitle_(MODE_TITLES.get(config.mode, config.mode))
         content.addSubview_(self.mode)
 
-        content.addSubview_(_label("Language", 24, 544))
+        content.addSubview_(_label("Language", 24, 616))
         self.language = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(180, 544, 420, 26), False
+            NSMakeRect(180, 616, 420, 26), False
         )
         self.language.addItemsWithTitles_(language_titles(config.language))
         self.language.selectItemWithTitle_(language_title(config.language))
         content.addSubview_(self.language)
 
-        content.addSubview_(_label("Paste and microphone", 24, 508))
+        content.addSubview_(_label("Paste and microphone", 24, 580))
         self.paste_mode = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(180, 508, 205, 26), False
+            NSMakeRect(180, 580, 205, 26), False
         )
         self.paste_mode.addItemsWithTitles_(["Clipboard", "Keystroke"])
         self.paste_mode.selectItemWithTitle_(config.paste_mode.title())
         content.addSubview_(self.paste_mode)
         self.input_device = NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            NSMakeRect(395, 508, 205, 26), False
+            NSMakeRect(395, 580, 205, 26), False
         )
         available_inputs = input_device_names()
         self.input_device.addItemsWithTitles_(
@@ -408,10 +452,10 @@ class SettingsDialog:
         content.addSubview_(self.input_device)
 
         self.sounds = self._checkbox(
-            "Play start and stop sounds", 180, 472, config.sounds, width=205
+            "Play start and stop sounds", 180, 544, config.sounds, width=205
         )
         self.keep_microphone_open = self._checkbox(
-            "Keep microphone open", 395, 472, config.keep_microphone_open, width=205
+            "Keep microphone open", 395, 544, config.keep_microphone_open, width=205
         )
         self.keep_microphone_open.setToolTip_(
             "Captures the first syllable instantly. macOS shows its microphone "
@@ -419,10 +463,10 @@ class SettingsDialog:
         )
         content.addSubview_(self.keep_microphone_open)
         self.restore = self._checkbox(
-            "Restore clipboard after pasting", 180, 440, config.restore_clipboard, width=205
+            "Restore clipboard after pasting", 180, 512, config.restore_clipboard, width=205
         )
         self.live_preview = self._checkbox(
-            "Live preview (Parakeet)", 395, 440, config.live_preview, width=205
+            "Live preview (Parakeet)", 395, 512, config.live_preview, width=205
         )
         self.live_preview.setToolTip_(
             "Shows an approximate transcript in a floating panel while you speak. "
@@ -433,11 +477,11 @@ class SettingsDialog:
         content.addSubview_(self.restore)
 
         self.voice_commands_enabled = self._checkbox(
-            "Voice commands", 180, 408, config.voice_commands_enabled, width=205
+            "Voice commands", 180, 480, config.voice_commands_enabled, width=205
         )
         content.addSubview_(self.voice_commands_enabled)
         self.inline_voice_commands = self._checkbox(
-            "Spoken punctuation mid-sentence", 395, 408, config.inline_voice_commands, width=205
+            "Spoken punctuation mid-sentence", 395, 480, config.inline_voice_commands, width=205
         )
         self.inline_voice_commands.setToolTip_(
             'Turns "comma", "period", "question mark" ... into punctuation inside a '
@@ -445,60 +489,77 @@ class SettingsDialog:
         )
         content.addSubview_(self.inline_voice_commands)
 
-        content.addSubview_(_label("Vocabulary", 24, 374))
-        hint = _label("One term per line (Whisper only)", 180, 374, width=420)
+        content.addSubview_(_label("Vocabulary", 24, 446))
+        hint = _label("One term per line (Whisper only)", 180, 446, width=420)
         hint.setTextColor_(hint.textColor().colorWithAlphaComponent_(0.65))
         content.addSubview_(hint)
-        scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 312, 420, 56))
+        scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 384, 420, 56))
         scroll.setHasVerticalScroller_(True)
         self.vocabulary = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, 406, 56))
         self.vocabulary.setString_("\n".join(config.custom_vocabulary))
         scroll.setDocumentView_(self.vocabulary)
         content.addSubview_(scroll)
 
-        content.addSubview_(_label("Replacements", 24, 282))
+        content.addSubview_(_label("Replacements", 24, 354))
         replacement_hint = _label(
             r"One per line: spoken => output (escapes: \n, \s, \t, \uXXXX, \\)",
             180,
-            282,
+            354,
             width=420,
         )
         replacement_hint.setTextColor_(replacement_hint.textColor().colorWithAlphaComponent_(0.65))
         content.addSubview_(replacement_hint)
-        replacement_scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 194, 420, 80))
+        replacement_scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 266, 420, 80))
         replacement_scroll.setHasVerticalScroller_(True)
         self.replacements = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, 406, 80))
         self.replacements.setString_(format_phrase_rules(config.replacement_rules))
         replacement_scroll.setDocumentView_(self.replacements)
         content.addSubview_(replacement_scroll)
 
-        content.addSubview_(_label("Voice macros", 24, 164))
+        content.addSubview_(_label("Voice macros", 24, 236))
         macro_hint = _label(
             r"One per line: spoken => output (custom macros override built-ins)",
             180,
-            164,
+            236,
             width=420,
         )
         macro_hint.setTextColor_(macro_hint.textColor().colorWithAlphaComponent_(0.65))
         content.addSubview_(macro_hint)
-        macro_scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 70, 420, 86))
+        macro_scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 142, 420, 86))
         macro_scroll.setHasVerticalScroller_(True)
         self.voice_macros = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, 406, 86))
         self.voice_macros.setString_(format_phrase_rules(config.voice_macros))
         macro_scroll.setDocumentView_(self.voice_macros)
         content.addSubview_(macro_scroll)
 
+        content.addSubview_(_label("Auto-stop", 24, 106))
+        self.vad_silence_seconds = self._number_field(
+            "Silence (s)", 180, 106, config.vad_silence_seconds
+        )
+        self.vad_min_speech_seconds = self._number_field(
+            "Min speech (s)", 395, 106, config.vad_min_speech_seconds
+        )
+        content.addSubview_(_label("Limits", 24, 70))
+        self.max_recording_seconds = self._number_field(
+            "Max recording (s)", 180, 70, config.max_recording_seconds
+        )
+        self.clipboard_restore_delay_ms = self._number_field(
+            "Restore delay (ms)", 395, 70, config.clipboard_restore_delay_ms
+        )
+
         self.actions = _SettingsActions.alloc().initWithDialog_(self)
         self.window.setDelegate_(self.actions)
         self.engine.setTarget_(self.actions)
         self.engine.setAction_("engineChanged:")
-        self._sync_engine_controls()
         cancel = self._button("Cancel", 432, 22, "cancel:")
         cancel.setKeyEquivalent_("\x1b")
-        save = self._button("Save & Restart", 512, 22, "save:", width=88)
-        save.setKeyEquivalent_("\r")
+        self.save = self._button(
+            save_button_title(config, config.engine), 512, 22, "save:", width=88
+        )
+        self.save.setKeyEquivalent_("\r")
         content.addSubview_(cancel)
-        content.addSubview_(save)
+        content.addSubview_(self.save)
+        self._sync_engine_controls()
 
     def _checkbox(
         self, title: str, x: float, y: float, enabled: bool, *, width: float = 420
@@ -508,6 +569,14 @@ class SettingsDialog:
         button.setTitle_(title)
         button.setState_(1 if enabled else 0)
         return button
+
+    def _number_field(self, title: str, x: float, y: float, value: float) -> NSTextField:
+        content = self.window.contentView()
+        content.addSubview_(_label(title, x, y, width=135))
+        field = NSTextField.alloc().initWithFrame_(NSMakeRect(x + 140, y, 65, 24))
+        field.setStringValue_(f"{value:g}")
+        content.addSubview_(field)
+        return field
 
     def _button(
         self,
@@ -538,6 +607,9 @@ class SettingsDialog:
         self.language.setEnabled_(enabled)
         self.vocabulary.setEditable_(enabled)
         self.vocabulary.setSelectable_(True)
+        # The streaming preview exists only for Parakeet.
+        self.live_preview.setEnabled_(engine == "parakeet")
+        self.save.setTitle_(save_button_title(self.config, engine))
 
     def run(self) -> AppConfig | None:
         ensure_edit_menu()
@@ -570,5 +642,9 @@ class SettingsDialog:
                 vocabulary=str(self.vocabulary.string()),
                 replacements=str(self.replacements.string()),
                 voice_macros=str(self.voice_macros.string()),
+                vad_silence_seconds=str(self.vad_silence_seconds.stringValue()),
+                vad_min_speech_seconds=str(self.vad_min_speech_seconds.stringValue()),
+                max_recording_seconds=str(self.max_recording_seconds.stringValue()),
+                clipboard_restore_delay_ms=str(self.clipboard_restore_delay_ms.stringValue()),
             ),
         )

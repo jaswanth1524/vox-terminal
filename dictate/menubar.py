@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import threading
+import time
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
@@ -14,7 +16,50 @@ from .doctor import check_input_device, permission_target_description
 from .history import HistoryEntry, preview
 from .hud import PreviewHud, level_bar
 from .paths import DEFAULT_PATHS
-from .permissions import PermissionReport, check_all, request
+from .permissions import (
+    RELAUNCH_PERMISSIONS,
+    PermissionReport,
+    check_all,
+    newly_granted,
+    request,
+)
+
+PERMISSION_POLL_SECONDS = 2
+PERMISSION_WATCH_SECONDS = 180.0
+
+
+def download_size_text(config: object) -> str:
+    """Download size of the configured model, from the same table the downloader uses."""
+
+    from .model_manager import MODEL_DOWNLOAD_BYTES, describe_size
+
+    model = getattr(config, "selected_model", None)
+    size = MODEL_DOWNLOAD_BYTES.get(model) if isinstance(model, str) else None
+    return describe_size(size) if size else "a few GB"
+
+
+def relaunch_app() -> bool:
+    """Reopen the app bundle once this process exits; False outside a bundle."""
+
+    try:
+        from Foundation import NSBundle
+
+        bundle = str(NSBundle.mainBundle().bundlePath())
+    except Exception:  # noqa: BLE001 - PyObjC bundle lookup
+        return False
+    if not bundle.endswith(".app"):
+        return False
+    # Wait for this process to exit first, so two copies never hold the hotkey.
+    script = 'while /bin/kill -0 "$1" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open "$2"'
+    subprocess.Popen(
+        ["/bin/sh", "-c", script, "vox-relaunch", str(os.getpid()), bundle],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return True
+
 
 if TYPE_CHECKING:
     from .config import AppConfig
@@ -155,6 +200,13 @@ class DictateMenuBar(rumps.App):
         self._progress_timer = rumps.Timer(self._refresh_progress, 1)
         self._level_timer = rumps.Timer(self._refresh_level, 0.1)
         self._hud: PreviewHud | None = None
+        # After "Grant…", watch for the grant so the next step can follow.
+        self._permission_timer = rumps.Timer(
+            self._check_permission_progress, PERMISSION_POLL_SECONDS
+        )
+        self._permission_baseline: PermissionReport | None = None
+        self._permission_watch_until = 0.0
+        self.cancel_download_item.set_callback(None)
         with suppress(Exception):
             autostart.migrate_legacy()
         self._refresh_login_item()
@@ -212,10 +264,14 @@ class DictateMenuBar(rumps.App):
         previous, self._previous_status = self._previous_status, status
         self.title = STATUS_TITLES.get(status, "🎙️")
         self.status_item.title = status_line(status, self._download_progress())
-        if status == "downloading_model":
+        downloading = status == "downloading_model"
+        if downloading:
             self._progress_timer.start()
         else:
             self._progress_timer.stop()
+        # A None callback greys the item out.
+        self.download_item.set_callback(None if downloading else self._request_model_download)
+        self.cancel_download_item.set_callback(self._cancel_download if downloading else None)
         if status == "recording":
             self._level_timer.start()
         else:
@@ -224,20 +280,18 @@ class DictateMenuBar(rumps.App):
             self._model_prompt_shown = True
             config = getattr(self.service, "config", None)
             engine = getattr(config, "engine", "speech")
-            size = "about 2.3 GB" if engine == "parakeet" else "about 1.5 GB"
             response = rumps.alert(
                 title="Set Up Vox Terminal",
                 message=(
                     f"The {engine.title()} speech model is not installed. Download it "
-                    f"once now ({size})? Normal dictation stays offline afterward."
+                    f"once now ({download_size_text(config)})? Normal dictation stays "
+                    "offline afterward. You can also download it later from the menu."
                 ),
                 ok="Download Model",
-                cancel="Quit",
+                cancel="Later",
             )
             if response == 1:
                 threading.Thread(target=self._download_model, daemon=True).start()
-            else:
-                self._quit(self.quit_item)
         elif status == "error" and not self._error_prompt_shown:
             self._error_prompt_shown = True
             message = (
@@ -338,12 +392,12 @@ class DictateMenuBar(rumps.App):
 
     def _confirm_model_download(self, config: AppConfig) -> None:
         engine = str(getattr(config, "engine", "speech"))
-        size = "about 2.3 GB" if engine == "parakeet" else "about 1.5 GB"
         response = rumps.alert(
             title="Download Speech Model?",
             message=(
                 f"The {engine.title()} model is not installed. Download it once now "
-                f"({size})? Your current settings stay active until it finishes."
+                f"({download_size_text(config)})? Your current settings stay active "
+                "until it finishes."
             ),
             ok="Download Model",
             cancel="Keep Current Settings",
@@ -403,6 +457,9 @@ class DictateMenuBar(rumps.App):
         default_title = (
             "Vox Terminal Needs Permissions" if at_launch else "Vox Terminal Permissions"
         )
+        remaining = len(report.missing) - 1
+        if remaining:
+            text += f"\n\nAfter {first}, Vox Terminal will walk you through the other {remaining}."
         response = rumps.alert(
             title=title or default_title,
             message=text,
@@ -411,6 +468,66 @@ class DictateMenuBar(rumps.App):
         )
         if response == 1:
             request(first)
+            self._watch_permissions(report)
+
+    def _watch_permissions(self, baseline: PermissionReport) -> None:
+        self._permission_baseline = baseline
+        self._permission_watch_until = time.monotonic() + PERMISSION_WATCH_SECONDS
+        self._permission_timer.start()
+
+    def _stop_permission_watch(self) -> None:
+        self._permission_timer.stop()
+        self._permission_baseline = None
+
+    def _check_permission_progress(self, _timer: rumps.Timer) -> None:
+        baseline = self._permission_baseline
+        if baseline is None:
+            self._permission_timer.stop()
+            return
+        try:
+            report = check_all()
+        except Exception:  # noqa: BLE001 - UI boundary; stop polling on failure
+            logging.debug("Permission recheck failed.", exc_info=True)
+            self._stop_permission_watch()
+            return
+        granted = newly_granted(baseline, report)
+        if not granted:
+            if time.monotonic() > self._permission_watch_until:
+                self._stop_permission_watch()
+            return
+        self._stop_permission_watch()
+        names = ", ".join(granted)
+        if any(permission in RELAUNCH_PERMISSIONS for permission in granted):
+            follow_up = (
+                " The remaining permissions are checked again after it restarts."
+                if report.missing
+                else ""
+            )
+            response = rumps.alert(
+                title="Relaunch Vox Terminal?",
+                message=(
+                    f"{names} is now allowed. Vox Terminal needs to relaunch before the "
+                    f"hotkey can use it.{follow_up}"
+                ),
+                ok="Relaunch Now",
+                cancel="Later",
+            )
+            if response == 1:
+                if relaunch_app():
+                    self._quit(self.quit_item)
+                else:
+                    rumps.alert(
+                        title="Vox Terminal",
+                        message="Quit and reopen Vox Terminal to finish setup.",
+                    )
+        elif report.missing:
+            self._show_permissions_report(report, False, title=f"{names} Allowed — Next Step")
+        else:
+            rumps.notification(
+                title="Vox Terminal",
+                subtitle="Permissions ready",
+                message="Every permission Vox Terminal needs is allowed.",
+            )
 
     def _download_progress(self) -> float | None:
         progress = getattr(self.service, "download_progress", None)

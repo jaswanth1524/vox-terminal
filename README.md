@@ -79,9 +79,12 @@ If setup reports an audio-backend error, run `brew install portaudio` and retry.
 1. Launch `~/Applications/Vox Terminal.app`.
 2. If Gatekeeper blocks an ad-hoc-signed build, control-click the app, choose
    **Open**, and confirm it under **System Settings → Privacy & Security**.
-3. Approve the one-time speech-model download when prompted.
-4. Grant the app the three macOS permissions below.
-5. Quit and reopen Vox Terminal after changing permissions.
+3. Approve the one-time speech-model download when prompted (or choose
+   **Later** and use **Download Speech Model…** from the menu).
+4. Grant the app the three macOS permissions below. After each **Grant…**,
+   Vox Terminal notices the change and walks you to the next missing
+   permission; once Accessibility or Input Monitoring is allowed it offers to
+   relaunch itself, which event taps require.
 
 The model may take several minutes to download. Later launches load only the
 cached local model and do not contact external services.
@@ -136,8 +139,8 @@ Menu-bar states:
 The menu also provides Settings, Diagnostics, Logs, transcript History, Clear
 History, Performance Report (which includes lifetime dictation count and minutes of
 audio, numbers only), Reset Performance Data, Start at Login, and Quit.
-History is kept only in memory and is cleared when the app quits or restarts
-after a Settings change. A transcript is added to History before it is pasted,
+History is kept only in memory and is cleared when the app quits; saving
+Settings keeps it. A transcript is added to History before it is pasted,
 so text that could not be pasted is still recoverable there.
 
 Pressing Right Option while an earlier dictation is still transcribing starts a
@@ -175,7 +178,11 @@ Logs are stored under `~/Library/Logs/Vox Terminal/`, with uncaught crashes in
 
 ## Settings and Configuration
 
-Use **Settings…** in the menu bar for common options. Advanced settings live at
+Use **Settings…** in the menu bar for common options, including auto-stop
+silence and minimum speech, the maximum recording length, and the clipboard
+restore delay. Only switching the speech engine reloads the model (the button
+then reads **Save & Restart**); every other change, including the hotkey and
+Whisper language or vocabulary, applies immediately. Advanced settings live at
 `~/.config/dictate/config.toml`:
 
 ```toml

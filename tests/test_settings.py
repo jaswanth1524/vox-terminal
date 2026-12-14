@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -8,6 +9,7 @@ from dictate.config import AppConfig, PhraseRule
 from dictate.settings import (
     ENGINE_TITLES,
     HOTKEY_TITLES,
+    SettingsDialog,
     SettingsForm,
     _SettingsActions,
     config_from_form,
@@ -21,6 +23,7 @@ from dictate.settings import (
     language_title,
     language_titles,
     parse_phrase_rules,
+    save_button_title,
 )
 
 
@@ -274,6 +277,73 @@ class ConfigFromFormTests(unittest.TestCase):
     def test_invalid_rule_line_is_reported(self) -> None:
         with self.assertRaisesRegex(ValueError, "Replacements, line 1"):
             config_from_form(AppConfig(), _form(replacements="missing delimiter"))
+
+    def test_advanced_numbers_map_onto_config(self) -> None:
+        updated = config_from_form(
+            AppConfig(),
+            _form(
+                vad_silence_seconds=" 1.5 ",
+                vad_min_speech_seconds="0.4",
+                max_recording_seconds="90",
+                clipboard_restore_delay_ms="500",
+            ),
+        )
+
+        self.assertEqual(updated.vad_silence_seconds, 1.5)
+        self.assertEqual(updated.vad_min_speech_seconds, 0.4)
+        self.assertEqual(updated.max_recording_seconds, 90)
+        self.assertEqual(updated.clipboard_restore_delay_ms, 500)
+
+    def test_missing_advanced_numbers_keep_current_values(self) -> None:
+        current = AppConfig(vad_silence_seconds=2.0, max_recording_seconds=60)
+        updated = config_from_form(current, _form())
+
+        self.assertEqual(updated.vad_silence_seconds, 2.0)
+        self.assertEqual(updated.max_recording_seconds, 60)
+
+    def test_non_numeric_and_out_of_range_numbers_are_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Auto-stop silence must be a number"):
+            config_from_form(AppConfig(), _form(vad_silence_seconds="soon"))
+        with self.assertRaisesRegex(ValueError, "Maximum recording must be a whole number"):
+            config_from_form(AppConfig(), _form(max_recording_seconds="1.5"))
+        with self.assertRaisesRegex(ValueError, "clipboard_restore_delay_ms"):
+            config_from_form(AppConfig(), _form(clipboard_restore_delay_ms="10"))
+
+    def test_save_button_says_restart_only_for_an_engine_switch(self) -> None:
+        config = AppConfig(engine="parakeet")
+        self.assertEqual(save_button_title(config, "parakeet"), "Save")
+        self.assertEqual(save_button_title(config, "whisper"), "Save & Restart")
+
+
+class SettingsDialogTests(unittest.TestCase):
+    def _dialog(self, config: AppConfig) -> SettingsDialog:
+        with patch("dictate.settings.input_device_names", return_value=["USB Mic"]):
+            return SettingsDialog(config)
+
+    def test_engine_choice_drives_preview_and_save_label(self) -> None:
+        dialog = self._dialog(AppConfig(engine="parakeet", live_preview=True))
+        self.assertTrue(dialog.live_preview.isEnabled())
+        self.assertEqual(str(dialog.save.title()), "Save")
+
+        dialog.engine.selectItemWithTitle_(ENGINE_TITLES["whisper"])
+        dialog._sync_engine_controls()
+
+        self.assertFalse(dialog.live_preview.isEnabled())
+        self.assertTrue(dialog.language.isEnabled())
+        self.assertEqual(str(dialog.save.title()), "Save & Restart")
+
+    def test_dialog_round_trips_advanced_fields(self) -> None:
+        config = AppConfig(vad_silence_seconds=1.25, clipboard_restore_delay_ms=400)
+        dialog = self._dialog(config)
+        self.assertEqual(str(dialog.vad_silence_seconds.stringValue()), "1.25")
+
+        dialog.max_recording_seconds.setStringValue_("45")
+        updated = dialog._read_config()
+
+        self.assertEqual(updated.max_recording_seconds, 45)
+        self.assertEqual(updated.vad_silence_seconds, 1.25)
+        self.assertEqual(updated.clipboard_restore_delay_ms, 400)
+        self.assertEqual(updated, replace(config, max_recording_seconds=45))
 
 
 class InputDeviceChoiceTests(unittest.TestCase):
