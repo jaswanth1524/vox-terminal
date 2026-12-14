@@ -513,6 +513,19 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(transcriber.language, "fr")  # type: ignore[attr-defined]
         self.assertEqual(transcriber.initial_prompt, new.whisper_initial_prompt)  # type: ignore[attr-defined]
 
+    def test_reconfigure_updates_parakeet_trim_threshold_in_place(self) -> None:
+        transcriber = FakeTranscriber()
+        transcriber.trim_rms_threshold = 0.01  # type: ignore[attr-defined]
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=FakeInjector(),
+        )
+
+        service.reconfigure(AppConfig(sounds=False, silence_rms_threshold=0.004))
+
+        self.assertAlmostEqual(transcriber.trim_rms_threshold, 0.02)  # type: ignore[attr-defined]
+
     def test_failed_hotkey_swap_keeps_the_old_listener(self) -> None:
         service = DictateService(
             AppConfig(sounds=False),

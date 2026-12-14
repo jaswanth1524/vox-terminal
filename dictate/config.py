@@ -18,6 +18,7 @@ CONFIG_PATH = DEFAULT_PATHS.config
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 DEFAULT_PARAKEET_BEAM_SIZE = 2
+DEFAULT_SILENCE_RMS_THRESHOLD = 0.002
 # Mirrors dictate.hotkey.HOTKEYS without importing pynput into config loading.
 SUPPORTED_HOTKEYS = (
     "right_option",
@@ -65,7 +66,7 @@ class AppConfig:
     clipboard_restore_delay_ms: int = 300
     min_recording_ms: int = 300
     max_recording_seconds: int = 120
-    silence_rms_threshold: float = 0.002
+    silence_rms_threshold: float = DEFAULT_SILENCE_RMS_THRESHOLD
     initial_prompt: str | None = None
     custom_vocabulary: tuple[str, ...] = ()
     voice_commands_enabled: bool = True

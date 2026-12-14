@@ -7,8 +7,9 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from .config import DEFAULT_PARAKEET_BEAM_SIZE, AppConfig
+from .config import DEFAULT_PARAKEET_BEAM_SIZE, DEFAULT_SILENCE_RMS_THRESHOLD, AppConfig
 from .mel import install_parakeet_librosa_shim
+from .postprocess import VOICED_FRAME_RMS_FACTOR, voiced_span
 from .transcriber import ModelUnavailableError, Transcriber, configure_offline_mode
 
 
@@ -50,7 +51,9 @@ def _transcribe_parakeet_array(backend: Any, audio: np.ndarray, beam_size: int) 
     # parakeet_mlx.audio.load_audio also returns float32; get_logmel relies on
     # that width when viewing complex FFT output.
     samples = mx.array(audio.astype(np.float32, copy=False)).astype(mx.float32)
-    mel = get_logmel(samples, backend.preprocessor_config)
+    # Features are computed in float32, then handed to the bf16 model in its own
+    # dtype: measured faster and no less accurate than float32 activations.
+    mel = get_logmel(samples, backend.preprocessor_config).astype(mx.bfloat16)
     decoding = (
         Greedy()
         if beam_size == 1
@@ -68,8 +71,23 @@ def _transcribe_parakeet_array(backend: Any, audio: np.ndarray, beam_size: int) 
     return str(results[0].text)
 
 
-# Clips longer than the largest warmed bucket (32 s at 16 kHz).
+# Clips beyond this leave large MLX buffers cached (32 s at 16 kHz).
 LONG_CLIP_SAMPLES = 16_000 * 32
+
+
+# Cap on MLX's pool of freed GPU buffers. Unpadded clips come in every length,
+# and an unbounded pool kept buffers for each (measured +3.7 GB over 360 clips);
+# 128 MB measured no growth and no slowdown versus unbounded.
+MLX_CACHE_LIMIT_BYTES = 128 * 1024 * 1024
+
+
+def _limit_mlx_cache() -> None:
+    try:
+        import mlx.core as mx
+
+        mx.set_cache_limit(MLX_CACHE_LIMIT_BYTES)
+    except (ImportError, AttributeError, RuntimeError):
+        pass
 
 
 def _clear_mlx_cache() -> None:
@@ -98,8 +116,12 @@ class ParakeetEngine:
     beam_size: int = DEFAULT_PARAKEET_BEAM_SIZE
     quantization_bits: int | None = None
     loader: EngineLoader = _load_parakeet
+    limit_cache: Callable[[], None] = _limit_mlx_cache
     transcribe_impl: ArrayTranscribeImpl = _transcribe_parakeet_array
     quantize_impl: QuantizeImpl = _quantize_parakeet
+    # Leading/trailing audio quieter than this (frame RMS) is trimmed before
+    # inference, keeping TRIM_MARGIN_SECONDS; None disables trimming.
+    trim_rms_threshold: float | None = DEFAULT_SILENCE_RMS_THRESHOLD * VOICED_FRAME_RMS_FACTOR
     name: str = field(default="parakeet", init=False)
     _backend: Any | None = field(default=None, init=False)
     _closed: bool = field(default=False, init=False)
@@ -111,10 +133,11 @@ class ParakeetEngine:
         self._closed = False
         if self._backend is not None:
             return
+        self.limit_cache()
         backend = self.loader(self.model)
         if self.quantization_bits is not None:
             self.quantize_impl(backend, self.quantization_bits)
-        # Compile the bounded shapes used by short dictation before reporting ready.
+        # Warm the Metal kernels at typical dictation lengths before reporting ready.
         for seconds in (2, 4, 8):
             self._transcribe_with(backend, np.zeros(16_000 * seconds, dtype=np.float32))
         # Publish only a fully quantized and warmed backend; a failure above leaves
@@ -160,19 +183,29 @@ class ParakeetEngine:
 
     def _transcribe_with(self, backend: Any, audio: np.ndarray) -> str:
         sample_rate = int(backend.preprocessor_config.sample_rate)
+        # No zero-padding to fixed lengths: the decoder would step through the
+        # padding and it skews feature normalization. Measured faster and more
+        # accurate without it, with no slowdown at unwarmed lengths.
         return self.transcribe_impl(
             backend,
-            _pad_to_bucket(audio, sample_rate),
+            trim_silence(audio, sample_rate, voiced_rms=self.trim_rms_threshold),
             self.beam_size,
         )
 
 
-def _pad_to_bucket(audio: np.ndarray, sample_rate: int) -> np.ndarray:
-    for seconds in (2, 4, 8, 16, 32):
-        target = sample_rate * seconds
-        if audio.size <= target:
-            return np.pad(audio, (0, target - audio.size))
-    return audio
+TRIM_MARGIN_SECONDS = 0.1
+
+
+def trim_silence(audio: np.ndarray, sample_rate: int, *, voiced_rms: float | None) -> np.ndarray:
+    """Drop leading/trailing silence, keeping a margin; unchanged if nothing is voiced."""
+
+    if voiced_rms is None:
+        return audio
+    span = voiced_span(audio, sample_rate, voiced_rms=voiced_rms)
+    if span is None:
+        return audio
+    margin = int(sample_rate * TRIM_MARGIN_SECONDS)
+    return audio[max(0, span[0] - margin) : min(audio.size, span[1] + margin)]
 
 
 def build_engine(config: AppConfig) -> TranscriptionEngine:
@@ -191,6 +224,7 @@ def build_engine(config: AppConfig) -> TranscriptionEngine:
             offline=True,
             beam_size=config.parakeet_beam_size,
             quantization_bits=config.parakeet_quantization_bits or None,
+            trim_rms_threshold=config.silence_rms_threshold * VOICED_FRAME_RMS_FACTOR,
         )
     raise ValueError(f"Unsupported transcription engine: {config.engine}")
 

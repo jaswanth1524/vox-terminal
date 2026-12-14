@@ -30,7 +30,11 @@ from .injector import (  # noqa: E402
     frontmost_pid,
 )
 from .latency import LatencyHistory, LatencySample  # noqa: E402
-from .postprocess import TranscriptPostprocessor, voiced_seconds  # noqa: E402
+from .postprocess import (  # noqa: E402
+    VOICED_FRAME_RMS_FACTOR,
+    TranscriptPostprocessor,
+    voiced_seconds,
+)
 from .recorder import AudioCaptureError, Recorder, Recording  # noqa: E402
 from .status import ServiceStatus  # noqa: E402
 from .transcriber import ModelUnavailableError  # noqa: E402
@@ -266,6 +270,12 @@ class DictateService:
         with self._recording_lock:
             old = self.config
             self.config = config
+            if old.silence_rms_threshold != config.silence_rms_threshold and hasattr(
+                self.transcriber, "trim_rms_threshold"
+            ):
+                self.transcriber.trim_rms_threshold = (  # type: ignore[attr-defined]
+                    config.silence_rms_threshold * VOICED_FRAME_RMS_FACTOR
+                )
             if (old.language, old.whisper_initial_prompt) != (
                 config.language,
                 config.whisper_initial_prompt,

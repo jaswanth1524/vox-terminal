@@ -73,16 +73,39 @@ def voiced_seconds(
 ) -> float:
     """Total duration of 20 ms frames clearly louder than background noise."""
 
+    frame, voiced = _voiced_frames(
+        audio, sample_rate, silence_rms_threshold * VOICED_FRAME_RMS_FACTOR
+    )
+    return int(np.count_nonzero(voiced)) * frame / sample_rate if frame else 0.0
+
+
+def voiced_span(
+    audio: np.ndarray,
+    sample_rate: int,
+    *,
+    voiced_rms: float,
+) -> tuple[int, int] | None:
+    """Sample range from the first to the last voiced 20 ms frame, or None."""
+
+    frame, voiced = _voiced_frames(audio, sample_rate, voiced_rms)
+    indexes = np.flatnonzero(voiced)
+    if not frame or indexes.size == 0:
+        return None
+    return int(indexes[0]) * frame, int(indexes[-1] + 1) * frame
+
+
+def _voiced_frames(
+    audio: np.ndarray, sample_rate: int, voiced_rms: float
+) -> tuple[int, np.ndarray]:
     frame = max(1, int(sample_rate * VOICED_FRAME_SECONDS))
     usable = (audio.size // frame) * frame
     if usable == 0 or sample_rate <= 0:
-        return 0.0
+        return 0, np.zeros(0, dtype=bool)
     # Square in the input precision (float32 from the recorder) and only
     # accumulate in float64, instead of copying the whole recording to float64.
     frames = audio[:usable].reshape(-1, frame)
     frame_rms = np.sqrt(np.mean(np.square(frames), axis=1, dtype=np.float64))
-    voiced = int(np.count_nonzero(frame_rms > silence_rms_threshold * VOICED_FRAME_RMS_FACTOR))
-    return voiced * frame / sample_rate
+    return frame, frame_rms > voiced_rms
 
 
 def clean_transcript(
