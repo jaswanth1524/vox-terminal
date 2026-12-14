@@ -13,15 +13,15 @@ permissions:
 jobs:
   release:
     name: Build macOS arm64 release
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.8.11"
           enable-cache: true
@@ -33,7 +33,8 @@ jobs:
         run: make setup
 
       - name: Validate release tag
-        if: github.event_name == 'push'
+        # Any run on a tag ref, including a manual dispatch, must match the version.
+        if: github.ref_type == 'tag'
         run: |
           expected_tag="v$(.venv/bin/python scripts/project_version.py)"
           if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
@@ -50,29 +51,48 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+          ALLOW_ADHOC_RELEASE: ${{ vars.ALLOW_ADHOC_RELEASE }}
         run: |
-          configured=0
-          for value in \
-            "$MACOS_CERTIFICATE_BASE64" \
-            "$MACOS_CERTIFICATE_PASSWORD" \
-            "$MACOS_SIGNING_IDENTITY" \
-            "$APPLE_ID" \
-            "$APPLE_TEAM_ID" \
-            "$APPLE_APP_SPECIFIC_PASSWORD"; do
-            if [[ -n "$value" ]]; then
-              configured=$((configured + 1))
-            fi
-          done
+          count() {
+            local set=0
+            for value in "$@"; do
+              if [[ -n "$value" ]]; then set=$((set + 1)); fi
+            done
+            echo "$set"
+          }
+          certificate=$(count "$MACOS_CERTIFICATE_BASE64" "$MACOS_CERTIFICATE_PASSWORD" \
+            "$MACOS_SIGNING_IDENTITY")
+          apple_id=$(count "$APPLE_ID" "$APPLE_TEAM_ID" "$APPLE_APP_SPECIFIC_PASSWORD")
+          api_key=$(count "$APP_STORE_CONNECT_KEY_ID" "$APP_STORE_CONNECT_ISSUER_ID" \
+            "$APP_STORE_CONNECT_KEY_BASE64")
+          configured=$((certificate + apple_id + api_key))
 
           if [[ "$configured" -eq 0 ]]; then
+            # Gatekeeper blocks ad-hoc builds for users, so publishing one is opt-in.
+            if [[ "$GITHUB_EVENT_NAME" == "push" && "$ALLOW_ADHOC_RELEASE" != "true" ]]; then
+              echo "No Apple credentials configured. Set the ALLOW_ADHOC_RELEASE repository" >&2
+              echo "variable to true to publish an ad-hoc-signed release anyway." >&2
+              exit 1
+            fi
             echo "CODESIGN_IDENTITY=-" >> "$GITHUB_ENV"
             echo "NOTARIZE_RELEASE=0" >> "$GITHUB_ENV"
             echo "No Apple credentials configured; producing an ad-hoc-signed release."
             exit 0
           fi
 
-          if [[ "$configured" -ne 6 ]]; then
-            echo "Apple release secrets are partially configured; refusing an ambiguous release." >&2
+          # Signing needs the whole certificate set and one complete notarization set:
+          # an App Store Connect API key (preferred) or Apple ID credentials.
+          for group in "$certificate" "$apple_id" "$api_key"; do
+            if [[ "$group" -ne 0 && "$group" -ne 3 ]]; then
+              echo "Apple release secrets are partially configured; refusing an ambiguous release." >&2
+              exit 1
+            fi
+          done
+          if [[ "$certificate" -ne 3 || ( "$apple_id" -ne 3 && "$api_key" -ne 3 ) ]]; then
+            echo "Developer ID signing needs the certificate secrets plus API key or Apple ID notarization secrets." >&2
             exit 1
           fi
 
@@ -110,6 +130,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
         run: |
           sh scripts/notarize_app.sh
           REQUIRE_GATEKEEPER=1 make release-check
@@ -118,9 +141,18 @@ jobs:
         run: sh scripts/package_release.sh
 
       - name: Attest release files
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "dist/release/*"
+
+      - name: Locate SBOM
+        run: echo "SBOM_PATH=$(ls dist/release/*.spdx.json)" >> "$GITHUB_ENV"
+
+      - name: Attest SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: "dist/release/*.zip"
+          sbom-path: ${{ env.SBOM_PATH }}
 
       - name: Publish GitHub release
         if: github.event_name == 'push'
@@ -134,7 +166,7 @@ jobs:
 
       - name: Upload workflow artifacts
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vox-terminal-macos-arm64
           path: dist/release/*

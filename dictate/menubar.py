@@ -4,14 +4,29 @@ import logging
 import subprocess
 import threading
 from contextlib import suppress
+from typing import TYPE_CHECKING
 
 import rumps
 from PyObjCTools import AppHelper
 
-from . import autostart
-from .doctor import check_accessibility, check_microphone
+from . import __version__, autostart
+from .doctor import check_input_device, permission_target_description
+from .history import HistoryEntry, preview
+from .hud import PreviewHud, level_bar
 from .paths import DEFAULT_PATHS
+from .permissions import PermissionReport, check_all, request
 from .settings import SettingsDialog
+
+if TYPE_CHECKING:
+    from .config import AppConfig
+    from .controller import AppController
+
+QUIT_CLEANUP_TIMEOUT_SECONDS = 3.0
+RECENT_TRANSCRIPT_LIMIT = 10
+# Let the menu close and focus return to the previous app before pasting.
+PASTE_AGAIN_DELAY_SECONDS = 0.3
+# Statuses whose failures are about setup rather than a single dictation.
+SETUP_STATUSES = {"loading", "checking_model", "model_missing", "downloading_model"}
 
 STATUS_TITLES = {
     "loading": "⏳",
@@ -40,16 +55,56 @@ STATUS_LABELS = {
 }
 
 
+def status_line(status: str, progress: float | None = None) -> str:
+    label = STATUS_LABELS.get(status, status)
+    if status == "downloading_model" and progress is not None:
+        label = f"{label} ({progress:.0%})"
+    return f"Status: {label}"
+
+
+def recent_menu_entries(
+    entries: list[HistoryEntry], limit: int = RECENT_TRANSCRIPT_LIMIT
+) -> list[tuple[str, str]]:
+    """(menu title, full text) pairs for the newest transcripts."""
+
+    return [
+        (f"{entry.created_at:%H:%M}  {preview(entry.text)}", entry.text)
+        for entry in entries[:limit]
+    ]
+
+
+def notify_instead_of_alert(ready_seen: bool, previous_status: str) -> bool:
+    """Dictation-time errors become notifications so no modal steals typing focus."""
+
+    return ready_seen and previous_status not in SETUP_STATUSES
+
+
+def copy_to_clipboard(text: str) -> None:
+    from .injector import SystemPasteboard
+
+    SystemPasteboard().write_text(text, transient=False)
+
+
 class DictateMenuBar(rumps.App):
-    def __init__(self, service: object) -> None:
-        super().__init__("🎙️", quit_button=None)
+    def __init__(self, service: AppController) -> None:
+        super().__init__("🎙️", quit_button=None)  # pyright: ignore[reportArgumentType]
         self.service = service
         self._status = "loading"
         self._status_lock = threading.Lock()
         self._model_prompt_shown = False
         self._error_prompt_shown = False
         self._runtime_error: str | None = None
+        self._ready_seen = False
+        self._previous_status = "loading"
         self.status_item = rumps.MenuItem("Status: Loading model")
+        self.copy_last_item = rumps.MenuItem(
+            "Copy Last Transcript", callback=self._copy_last_transcript
+        )
+        self.paste_last_item = rumps.MenuItem(
+            "Paste Last Transcript", callback=self._paste_last_transcript
+        )
+        self.undo_item = rumps.MenuItem("Undo Last Dictation", callback=self._undo_last)
+        self.recent_item = rumps.MenuItem("Recent Transcripts")
         self.history_item = rumps.MenuItem("History", callback=self._show_history)
         self.clear_history_item = rumps.MenuItem(
             "Clear History",
@@ -62,27 +117,45 @@ class DictateMenuBar(rumps.App):
             "Reset Performance Data…", callback=self._clear_performance
         )
         self.settings_item = rumps.MenuItem("Settings…", callback=self._show_settings)
-        self.diagnostics_item = rumps.MenuItem(
-            "Run Diagnostics…", callback=self._show_diagnostics
+        self.diagnostics_item = rumps.MenuItem("Run Diagnostics…", callback=self._show_diagnostics)
+        self.permissions_item = rumps.MenuItem("Permissions…", callback=self._show_permissions)
+        self.download_item = rumps.MenuItem(
+            "Download Speech Model…", callback=self._request_model_download
         )
+        self.cancel_download_item = rumps.MenuItem(
+            "Cancel Download", callback=self._cancel_download
+        )
+        self.about_item = rumps.MenuItem("About Vox Terminal", callback=self._show_about)
         self.logs_item = rumps.MenuItem("Open Logs", callback=self._open_logs)
         self.login_item = rumps.MenuItem("Start at Login", callback=self._toggle_login)
         self.quit_item = rumps.MenuItem("Quit", callback=self._quit)
         self.menu = [
             self.status_item,
             None,
+            self.copy_last_item,
+            self.paste_last_item,
+            self.undo_item,
+            self.recent_item,
             self.history_item,
             self.clear_history_item,
+            None,
             self.performance_item,
             self.clear_performance_item,
             None,
             self.settings_item,
+            self.permissions_item,
             self.diagnostics_item,
+            self.download_item,
+            self.cancel_download_item,
             self.logs_item,
             None,
             self.login_item,
+            self.about_item,
             self.quit_item,
         ]
+        self._progress_timer = rumps.Timer(self._refresh_progress, 1)
+        self._level_timer = rumps.Timer(self._refresh_level, 0.1)
+        self._hud: PreviewHud | None = None
         with suppress(Exception):
             autostart.migrate_legacy()
         self._refresh_login_item()
@@ -95,16 +168,40 @@ class DictateMenuBar(rumps.App):
     def run(self, **options: object) -> None:
         if hasattr(self.service, "set_status_callback"):
             self.service.set_status_callback(self.set_status)
+        warning = getattr(self.service, "config_warning", None)
+        if warning:
+            # Deferred until the event loop runs so the alert has an owner.
+            AppHelper.callAfter(self._show_config_warning, warning)
+        history = getattr(self.service, "history", None)
+        if history is not None:
+            history.set_listener(lambda: AppHelper.callAfter(self._rebuild_recent))
+        AppHelper.callAfter(self._rebuild_recent)
+        set_preview = getattr(self.service, "set_preview_callback", None)
+        if set_preview is not None:
+            set_preview(lambda text: AppHelper.callAfter(self._show_preview, text))
         worker = threading.Thread(target=self._start_service, daemon=True)
         worker.start()
+        threading.Thread(target=self._check_permissions_on_launch, daemon=True).start()
         super().run(**options)
+
+    def _check_permissions_on_launch(self) -> None:
+        try:
+            report = check_all()
+        except Exception:
+            logging.exception("Permission check failed.")
+            return
+        if report.missing:
+            AppHelper.callAfter(self._show_permissions_report, report, True)
+
+    def _show_config_warning(self, message: str) -> None:
+        rumps.alert(title="Vox Terminal Settings Were Reset", message=message)
 
     def _start_service(self) -> None:
         if not hasattr(self.service, "start"):
             return
         try:
             ok = self.service.start()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - UI boundary
             self._record_runtime_error("Could not start Vox Terminal", exc)
             return
         if not ok and getattr(self.service, "status", "error") != "model_missing":
@@ -113,8 +210,17 @@ class DictateMenuBar(rumps.App):
     def _refresh_status(self, _sender: rumps.Timer) -> None:
         with self._status_lock:
             status = self._status
+        previous, self._previous_status = self._previous_status, status
         self.title = STATUS_TITLES.get(status, "🎙️")
-        self.status_item.title = f"Status: {STATUS_LABELS.get(status, status)}"
+        self.status_item.title = status_line(status, self._download_progress())
+        if status == "downloading_model":
+            self._progress_timer.start()
+        else:
+            self._progress_timer.stop()
+        if status == "recording":
+            self._level_timer.start()
+        else:
+            self._level_timer.stop()
         if status == "model_missing" and not self._model_prompt_shown:
             self._model_prompt_shown = True
             config = getattr(self.service, "config", None)
@@ -135,26 +241,50 @@ class DictateMenuBar(rumps.App):
                 self._quit(self.quit_item)
         elif status == "error" and not self._error_prompt_shown:
             self._error_prompt_shown = True
-            message = self._runtime_error or getattr(self.service, "last_error", None) or (
-                "Vox Terminal needs attention. Run Diagnostics or open the logs for details."
+            message = (
+                self._runtime_error
+                or getattr(self.service, "last_error", None)
+                or ("Vox Terminal needs attention. Run Diagnostics or open the logs for details.")
             )
-            rumps.alert(title="Vox Terminal", message=message)
+            if notify_instead_of_alert(self._ready_seen, previous):
+                rumps.notification(
+                    title="Vox Terminal",
+                    subtitle="Needs attention",
+                    message=message,
+                )
+            else:
+                rumps.alert(title="Vox Terminal", message=message)
         elif status == "idle":
+            self._ready_seen = True
             self._error_prompt_shown = False
             self._model_prompt_shown = False
             self._runtime_error = None
 
     def _refresh_login_item(self) -> None:
-        self.login_item.state = 1 if autostart.is_enabled() else 0
+        # Mixed (-1) marks a login item macOS is still waiting for you to approve.
+        if autostart.requires_approval():
+            self.login_item.state = -1
+        else:
+            self.login_item.state = 1 if autostart.is_enabled() else 0
 
     def _toggle_login(self, _sender: rumps.MenuItem) -> None:
         try:
+            if autostart.requires_approval():
+                rumps.alert(
+                    title="Approve Vox Terminal",
+                    message=(
+                        "macOS is waiting for you to allow Vox Terminal under "
+                        "Login Items. System Settings will open now."
+                    ),
+                )
+                autostart.open_login_items_settings()
+                return
             if autostart.is_enabled():
                 autostart.disable()
             else:
                 autostart.enable()
             self._refresh_login_item()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - UI boundary
             rumps.alert(
                 title="Vox Terminal",
                 message=f"Could not update Start at Login: {exc}",
@@ -164,7 +294,7 @@ class DictateMenuBar(rumps.App):
         if hasattr(self.service, "download_and_start"):
             try:
                 ok = self.service.download_and_start()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - UI boundary
                 self._record_runtime_error("Could not set up the speech model", exc)
                 return
             if not ok:
@@ -176,7 +306,7 @@ class DictateMenuBar(rumps.App):
             return
         try:
             updated = SettingsDialog(config).run()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - UI boundary
             rumps.alert(title="Vox Terminal", message=f"Could not open settings: {exc}")
             return
         if updated is None:
@@ -187,10 +317,15 @@ class DictateMenuBar(rumps.App):
             daemon=True,
         ).start()
 
-    def _apply_settings(self, config: object) -> None:
+    def _apply_settings(self, config: AppConfig) -> None:
         try:
+            check = getattr(self.service, "model_available_for", None)
+            if check is not None and not check(config):
+                # Ask on the main thread; the current settings keep running meanwhile.
+                AppHelper.callAfter(self._confirm_model_download, config)
+                return
             ok = self.service.apply_config(config)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - UI boundary
             # This method runs on a worker. Report through the status callback so
             # the alert is rendered later on the Cocoa main thread.
             self._record_runtime_error("Could not save settings", exc)
@@ -198,9 +333,38 @@ class DictateMenuBar(rumps.App):
         if not ok and getattr(self.service, "status", "error") != "model_missing":
             self.set_status("error")
 
+    def _confirm_model_download(self, config: AppConfig) -> None:
+        engine = str(getattr(config, "engine", "speech"))
+        size = "about 2.3 GB" if engine == "parakeet" else "about 1.5 GB"
+        response = rumps.alert(
+            title="Download Speech Model?",
+            message=(
+                f"The {engine.title()} model is not installed. Download it once now "
+                f"({size})? Your current settings stay active until it finishes."
+            ),
+            ok="Download Model",
+            cancel="Keep Current Settings",
+        )
+        if response == 1:
+            threading.Thread(
+                target=self._download_and_apply,
+                args=(config,),
+                daemon=True,
+            ).start()
+
+    def _download_and_apply(self, config: AppConfig) -> None:
+        try:
+            ok = self.service.download_and_apply(config)
+        except Exception as exc:  # noqa: BLE001 - UI boundary
+            self._record_runtime_error("Could not set up the speech model", exc)
+            return
+        if not ok and getattr(self.service, "status", "error") not in {"stopped", "idle"}:
+            self.set_status("error")
+
     def _show_diagnostics(self, _sender: rumps.MenuItem) -> None:
         try:
-            checks = [check_microphone(), check_accessibility()]
+            device_ok, device_message = check_input_device()
+            report = check_all()
         except Exception as exc:
             logging.exception("Diagnostics failed: %s", exc)
             rumps.alert(
@@ -208,27 +372,165 @@ class DictateMenuBar(rumps.App):
                 message=f"Could not run diagnostics: {exc}",
             )
             return
-        lines = [f"{'✓' if passed else '⚠︎'} {message}" for passed, message in checks]
-        lines.append("Input Monitoring is confirmed when the Right Option hotkey works.")
-        response = rumps.alert(
+        device_line = f"{'✓' if device_ok else '⚠︎'} {device_message}"
+        message = "\n\n".join([device_line, report.render(permission_target_description())])
+        self._show_permissions_report(
+            report,
+            False,
             title="Vox Terminal Diagnostics",
-            message="\n\n".join(lines),
-            ok="Open Privacy Settings",
-            cancel="Done",
+            message=message,
+        )
+
+    def _show_permissions(self, _sender: rumps.MenuItem) -> None:
+        self._show_permissions_report(check_all(), False)
+
+    def _show_permissions_report(
+        self,
+        report: PermissionReport,
+        at_launch: bool,
+        *,
+        title: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        text = message or report.render(permission_target_description())
+        if not report.missing:
+            rumps.alert(title=title or "Vox Terminal Permissions", message=text)
+            return
+        first = report.missing[0]
+        default_title = (
+            "Vox Terminal Needs Permissions" if at_launch else "Vox Terminal Permissions"
+        )
+        response = rumps.alert(
+            title=title or default_title,
+            message=text,
+            ok=f"Grant {first}…",
+            cancel="Later",
         )
         if response == 1:
-            subprocess.run(
-                [
-                    "open",
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy",
-                ],
-                check=False,
+            request(first)
+
+    def _download_progress(self) -> float | None:
+        progress = getattr(self.service, "download_progress", None)
+        if progress is None:
+            return None
+        try:
+            return progress()
+        except Exception:  # noqa: BLE001 - UI boundary
+            logging.debug("Could not read download progress.", exc_info=True)
+            return None
+
+    def _refresh_level(self, _timer: rumps.Timer) -> None:
+        level = getattr(self.service, "input_level", None)
+        if level is None:
+            return
+        try:
+            self.title = STATUS_TITLES["recording"] + level_bar(level())
+        except Exception:  # noqa: BLE001 - UI boundary
+            logging.debug("Could not read input level.", exc_info=True)
+
+    def _show_preview(self, text: str | None) -> None:
+        try:
+            if text is None:
+                if self._hud is not None:
+                    self._hud.hide()
+                return
+            if self._hud is None:
+                self._hud = PreviewHud()
+            self._hud.show(text)
+        except Exception:
+            logging.exception("Could not update the live preview.")
+
+    def _refresh_progress(self, _timer: rumps.Timer) -> None:
+        with self._status_lock:
+            status = self._status
+        self.status_item.title = status_line(status, self._download_progress())
+
+    def _request_model_download(self, _sender: rumps.MenuItem) -> None:
+        config = getattr(self.service, "config", None)
+        check = getattr(self.service, "model_available_for", None)
+        if config is not None and check is not None:
+            try:
+                if check(config):
+                    rumps.alert(
+                        title="Vox Terminal",
+                        message="The selected speech model is already installed.",
+                    )
+                    return
+            except Exception:
+                logging.exception("Could not check the speech model.")
+        threading.Thread(target=self._download_model, daemon=True).start()
+
+    def _cancel_download(self, _sender: rumps.MenuItem) -> None:
+        cancel = getattr(self.service, "cancel_download", None)
+        if cancel is not None:
+            cancel()
+
+    def _show_about(self, _sender: rumps.MenuItem) -> None:
+        rumps.alert(
+            title="Vox Terminal",
+            message=(f"Version {__version__}\n\nLocal, offline dictation for Apple-Silicon Macs."),
+        )
+
+    def _rebuild_recent(self) -> None:
+        entries: list[HistoryEntry] = []
+        history = getattr(self.service, "history", None)
+        if history is not None:
+            entries = history.entries()
+        if len(self.recent_item):
+            self.recent_item.clear()
+        recent = recent_menu_entries(entries)
+        if not recent:
+            self.recent_item["empty"] = rumps.MenuItem("No transcripts yet")
+            return
+        # rumps keys items by title by default; identical transcripts need unique keys.
+        for index, (title, text) in enumerate(recent):
+            self.recent_item[f"recent-{index}"] = rumps.MenuItem(
+                title, callback=lambda _sender, text=text: self._copy(text)
             )
+
+    def _copy(self, text: str) -> None:
+        try:
+            copy_to_clipboard(text)
+        except Exception as exc:
+            logging.exception("Could not copy transcript: %s", exc)
+            rumps.alert(title="Vox Terminal", message=f"Could not copy: {exc}")
+
+    def _copy_last_transcript(self, _sender: rumps.MenuItem) -> None:
+        text = self._last_transcript()
+        if text is None:
+            rumps.alert(title="Vox Terminal", message="No transcript history yet.")
+            return
+        self._copy(text)
+
+    def _paste_last_transcript(self, _sender: rumps.MenuItem) -> None:
+        text = self._last_transcript()
+        if text is None:
+            rumps.alert(title="Vox Terminal", message="No transcript history yet.")
+            return
+        paste = getattr(self.service, "paste_text", None)
+        if paste is None:
+            return
+        timer = threading.Timer(PASTE_AGAIN_DELAY_SECONDS, paste, args=(text,))
+        timer.daemon = True
+        timer.start()
+
+    def _undo_last(self, _sender: rumps.MenuItem) -> None:
+        undo = getattr(self.service, "undo_last_insertion", None)
+        if undo is None:
+            return
+        # Status-bar menus leave the previous app frontmost; let the menu close first.
+        timer = threading.Timer(PASTE_AGAIN_DELAY_SECONDS, undo)
+        timer.daemon = True
+        timer.start()
+
+    def _last_transcript(self) -> str | None:
+        last = getattr(self.service, "last_transcript", None)
+        return last() if last is not None else None
 
     def _open_logs(self, _sender: rumps.MenuItem) -> None:
         try:
             DEFAULT_PATHS.logs.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["open", str(DEFAULT_PATHS.logs)], check=False)
+            subprocess.run(["/usr/bin/open", str(DEFAULT_PATHS.logs)], check=False)
         except OSError as exc:
             logging.exception("Could not open logs: %s", exc)
             rumps.alert(title="Vox Terminal", message=f"Could not open logs: {exc}")
@@ -272,11 +574,7 @@ class DictateMenuBar(rumps.App):
             cancel="Done",
         )
         if response == 1:
-            subprocess.run(
-                ["pbcopy"],
-                input=text.encode("utf-8"),
-                check=False,
-            )
+            self._copy(text)
 
     def _clear_performance(self, _sender: rumps.MenuItem) -> None:
         response = rumps.alert(
@@ -308,12 +606,23 @@ class DictateMenuBar(rumps.App):
 
     def _quit(self, _sender: rumps.MenuItem) -> None:
         if hasattr(self.service, "stop"):
-            try:
-                self.service.stop()
-            except Exception as exc:
-                # Quitting must still succeed if native audio/model cleanup fails.
-                logging.exception("Cleanup during quit failed: %s", exc)
+            # Cleanup can wait on inference or a model load; never freeze the UI on it.
+            worker = threading.Thread(target=self._stop_service_quietly, daemon=True)
+            worker.start()
+            worker.join(QUIT_CLEANUP_TIMEOUT_SECONDS)
+            if worker.is_alive():
+                logging.warning(
+                    "Cleanup still running after %.0fs; quitting anyway.",
+                    QUIT_CLEANUP_TIMEOUT_SECONDS,
+                )
         rumps.quit_application()
+
+    def _stop_service_quietly(self) -> None:
+        try:
+            self.service.stop()
+        except Exception as exc:
+            # Quitting must still succeed if native audio/model cleanup fails.
+            logging.exception("Cleanup during quit failed: %s", exc)
 
     def _record_runtime_error(self, context: str, exception: Exception) -> None:
         message = f"{context}: {exception}"

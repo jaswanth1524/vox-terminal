@@ -14,17 +14,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
+  source:
+    name: Source gates
+    # MLX and PyObjC wheels are macOS arm64 only, so even source checks need it.
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.8.11"
+          enable-cache: true
+
+      - name: Synchronize locked environment
+        run: make setup
+
+      - name: Lint, type-check, and test with the coverage floor
+        run: make check
+
+      - name: Audit locked dependencies for known vulnerabilities
+        run: make audit
+
+      - name: Repeat crash-boundary tests and postprocess latency budget
+        # Shared runners are several times slower and noisier than a local Mac;
+        # this budget still catches order-of-magnitude matcher blowups.
+        run: make crash-check POSTPROCESS_BUDGET_MS=10
+
+  bundle:
     name: Verify macOS arm64 bundle
-    runs-on: macos-14
+    needs: source
+    runs-on: macos-15
     timeout-minutes: 45
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.8.11"
           enable-cache: true
@@ -35,5 +66,5 @@ jobs:
       - name: Synchronize locked environment
         run: make setup
 
-      - name: Run source and bundle verification
-        run: make verify
+      - name: Build and verify the app bundle
+        run: make app release-check

@@ -125,7 +125,7 @@ def _synthesize_cases(directory: Path, *, voice: str, rate: int) -> list[Benchma
         path = directory / f"case-{index:02d}.wav"
         subprocess.run(
             [
-                "say",
+                "/usr/bin/say",
                 "-v",
                 voice,
                 "-r",

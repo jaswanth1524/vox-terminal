@@ -8,6 +8,7 @@ focused terminal, editor, browser, or text field.
 - About 400 ms warm inference on the repository benchmark
 - Menu-bar controls, settings, diagnostics, history, and performance reports
 - English-first Parakeet default with optional multilingual Whisper
+- Exact voice commands and pronunciation replacements for both engines
 - Audio and transcript history remain in memory
 
 Normal use is forced offline. The only network operation is the model download
@@ -115,6 +116,16 @@ Vox Terminal runs in the menu bar and does not open a Dock window.
 4. Release **Right Option**; the icon changes to ⏳ while transcribing.
 5. The transcript is pasted and the icon returns to 🎙️.
 
+Press **Esc** while recording to discard the recording without transcribing it
+(Esc is swallowed while recording when Accessibility is granted, so the focused
+app never sees it; otherwise it also reaches the app). Consecutive dictations into the same
+app within 30 seconds are joined with a space; a continuation that starts with a
+common function word ("And", "The", "To", ...) is lowercased when the previous
+dictation did not end a sentence. Say **"delete that"** (or "scratch
+that") on its own, or choose **Undo Last Dictation**, to remove the previous
+dictation; undo only runs in the same app within a minute, and refuses
+multi-line text or emoji, where Backspace counts are unreliable.
+
 Menu-bar states:
 
 - 🎙️ Ready
@@ -122,9 +133,15 @@ Menu-bar states:
 - ⏳ Loading or transcribing
 - ⚠️ Setup or permission problem
 
-The menu also provides Settings, Diagnostics, Logs, transcript History,
-Performance Report, Start at Login, and Quit. History is kept only for the
-current process and is cleared when the app quits.
+The menu also provides Settings, Diagnostics, Logs, transcript History, Clear
+History, Performance Report (which includes lifetime dictation count and minutes of
+audio, numbers only), Reset Performance Data, Start at Login, and Quit.
+History is kept only in memory and is cleared when the app quits or restarts
+after a Settings change. A transcript is added to History before it is pasted,
+so text that could not be pasted is still recoverable there.
+
+Pressing Right Option while an earlier dictation is still transcribing starts a
+new recording; transcripts are pasted in the order they were spoken.
 
 ## Troubleshooting
 
@@ -135,6 +152,8 @@ current process and is cleared when the app quits.
 | Recording starts but audio fails | Microphone permission is missing | Enable Microphone and relaunch |
 | Transcription finishes but text is not pasted | Accessibility is missing | Enable Accessibility for the installed app |
 | ⚠️ remains after launch | Model or configuration needs attention | Choose **Run Diagnostics** and **Open Logs** from the menu |
+| "Settings Were Reset" alert at launch | `config.toml` could not be read | Defaults are in use; the old file was saved as `config.toml.bad-<timestamp>` next to it |
+| Recording stops on its own with a microphone warning | The input device stopped delivering audio | Reconnect the device or pick another input in macOS Sound settings |
 | Hotkey fails in a password field | macOS Secure Input is active | Focus a normal text field and retry |
 
 Local ad-hoc builds receive a new macOS code identity when rebuilt. Old privacy
@@ -151,8 +170,8 @@ tccutil reset ListenEvent com.jaswanth.voxterminal
 tccutil reset Microphone com.jaswanth.voxterminal
 ```
 
-Logs are stored under `~/Library/Logs/Vox Terminal/`. The app's **Open Logs**
-menu item opens the correct folder.
+Logs are stored under `~/Library/Logs/Vox Terminal/`, with uncaught crashes in
+`crash.log` beside them. The app's **Open Logs** menu item opens the folder.
 
 ## Settings and Configuration
 
@@ -169,24 +188,90 @@ language = "en"
 sounds = true
 paste_mode = "clipboard"
 restore_clipboard = true
-custom_vocabulary = ["Codex", "kubectl", "FastAPI"]
+voice_commands_enabled = true
+replacement_rules = [{ spoken = "cube control", output = "kubectl" }]
+voice_macros = [{ spoken = "insert my email", output = "me@example.com" }]
 vad_auto_stop = true
 vad_silence_seconds = 1.0
 ```
 
 Parakeet is the fast English default. Select Whisper for multilingual or
 accuracy-first dictation. Only the selected engine is loaded into memory.
+Switching to an engine whose model is not downloaded asks before downloading;
+your current settings keep working until the download finishes.
 
-`mode = "hold"` records while Right Option is held. With `mode = "toggle"`,
-press once to start and again to stop; streaming voice activity detection can
-also stop after trailing silence.
+`custom_vocabulary = ["Codex", "kubectl"]` biases Whisper toward those terms.
+Parakeet ignores it; use `replacement_rules` to correct Parakeet output.
+
+The file carries a `config_version`. Keys written by a newer Vox Terminal are
+ignored with a log warning, and Settings keeps a `config.toml.bak` copy before
+rewriting such a file.
+
+`hotkey` selects the dictation key: `right_option` (default), `right_command`,
+`right_control`, `right_shift`, `f13`, `f14`, or `f15`. Choose another key if
+Right Option types accented characters on your keyboard layout.
+
+`mode = "hold"` records while the hotkey is held. With `mode = "toggle"`, press
+once to start and again to stop; streaming voice activity detection can also
+stop after trailing silence. `mode = "hybrid"` does both: a quick tap latches
+recording on (stopped by the next press or by silence), while holding the key
+behaves like hold mode.
+
+`input_device` picks a microphone by its macOS name; empty uses the system
+default. The device list is refreshed before every recording, so headsets that
+connect after launch are picked up. `keep_microphone_open = true` keeps the
+input stream running with a 0.3-second pre-roll so the first syllable is never
+clipped; macOS then shows its microphone indicator the whole time Vox Terminal
+runs. It is off by default. If you leave `input_device` empty, the kept-open
+stream follows macOS when the default input changes (it reopens before the next
+recording); a named device is used as long as it stays connected. The start
+sound can be audible in the recording.
+
+While recording, the menu-bar icon shows a live input level after 🔴.
+`live_preview = true` (Parakeet only, off by default) shows an approximate
+transcript in a small floating panel while you speak. The pasted text still
+comes from a full pass over the recording, so it is unaffected. The preview uses
+extra GPU time while you speak, stops updating after 30 seconds, and can add up
+to about 0.2 seconds after release when a preview update is still running.
+
+### Voice commands and replacements
+
+Set `inline_voice_commands = true` (off by default) to also turn spoken
+`comma`, `period`, `question mark`, `exclamation mark`, `colon`, and `semicolon`
+into punctuation inside a sentence. It cannot tell "the period of time" from a
+command, which is why it is opt-in.
+
+Voice commands match only a complete utterance, ignoring capitalization and
+trailing sentence punctuation. Built-in commands include `new line`,
+`new paragraph`, `tab`, quote marks, and common punctuation. Say `literal`
+before a phrase to bypass commands and replacements, such as
+`literal new paragraph`.
+
+Replacement rules correct recognized phrases before they are pasted, for
+example `cube control` → `kubectl`. Custom voice macros also require a complete
+utterance and override built-in commands. Settings accepts one rule per line as
+`spoken => output`; use `\n`, `\r`, `\s`, `\t`, `\uXXXX`, and `\\` for
+newlines, carriage returns, spaces, tabs, other characters, and backslashes. Use `\s` when leading or trailing spaces must be preserved.
+Rules and macro output are stored locally as plaintext in the existing config
+file. Each list accepts up to 100 rules, with spoken phrases capped at 128
+canonical normalized characters to keep matching latency predictable. Spoken
+phrases must contain at least one letter or number.
 
 ## Privacy and Offline Operation
 
-- Audio stays in memory and is never written to disk.
+- Audio stays in memory and is never written to disk. With
+  `keep_microphone_open` enabled, the last 0.3 seconds of microphone input are
+  continuously held in memory (and overwritten) between dictations.
 - Transcript history is process-local and is never uploaded.
+- Clipboard pasting briefly places the transcript on the pasteboard, marked
+  transient and concealed so clipboard managers skip it, then restores every
+  item you had copied (including images and files). The restore waits
+  `clipboard_restore_delay_ms` (300 by default), and 1 second for Electron apps
+  and remote-desktop clients, which read the clipboard late.
 - Performance history contains numeric timings, not audio or transcript text.
-- Normal runtime installs a process-wide outbound socket guard.
+- Normal runtime installs a Python audit-hook guard that rejects outbound
+  sockets opened from Python code. It does not cover native libraries or
+  child processes.
 - There is no telemetry, analytics, update check, remote transcription API, or
   crash-reporting service.
 - A separate, single-use provisioning process is allowed online only after you
@@ -198,14 +283,18 @@ Common commands:
 
 ```sh
 make setup       # validate the Mac and synchronize uv.lock
-make lint        # run Ruff
+make lint        # run Ruff lint and format checks
+make typecheck   # run Pyright
 make test        # run deterministic unit tests
+make coverage    # run tests with the branch-coverage floor
+make check       # lint, typecheck, coverage, and lockfile check (offline)
+make audit       # scan locked dependencies for known vulnerabilities (online)
 make crash-check # repeat fault-injected crash-boundary tests
 make benchmark   # compare cached Whisper and Parakeet models offline
 make performance # audit latency, memory growth, and bundle size
-make app         # build and ad-hoc sign dist/Vox Terminal.app
+make app         # build and sign dist/Vox Terminal.app (ad-hoc by default)
 make verify      # run all source and frozen-bundle gates
-make install     # copy the app to ~/Applications
+make install     # copy the signed app to ~/Applications without re-signing
 make release     # create ZIP, checksum, dependency report, and SPDX SBOM
 ```
 
@@ -239,7 +328,17 @@ on a hosted macOS arm64 runner from the frozen `uv.lock`.
 workflow and produces a versioned ZIP, SHA-256 checksum, dependency report, SPDX
 2.3 SBOM, and GitHub provenance attestation.
 
-Without Apple credentials, the workflow produces an ad-hoc-signed beta. Developer
-ID signing and notarization require all Apple secrets documented in
-`.github/workflows/release.yml`; partial configuration fails the release instead
-of publishing an ambiguously signed build.
+Notarization accepts either an App Store Connect API key
+(`APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`,
+`APP_STORE_CONNECT_KEY_BASE64`, preferred) or Apple ID credentials, alongside the
+Developer ID certificate secrets. The SPDX SBOM lists every bundled package with
+its SPDX license, the SHA-256 of the exact locked wheel or source archive, the
+bundled CPython runtime, and the release ZIP's checksum, and it is attested with
+the release.
+
+Without Apple credentials, a tag push fails unless the `ALLOW_ADHOC_RELEASE`
+repository variable is `true`, because Gatekeeper blocks ad-hoc builds for
+users. Developer ID signing and notarization require all Apple secrets
+documented in `.github/workflows/release.yml`; partial configuration fails the
+release instead of publishing an ambiguously signed build. Signing applies
+`scripts/entitlements.plist` (microphone access under the hardened runtime).

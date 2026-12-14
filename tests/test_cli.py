@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
@@ -83,6 +84,69 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         provision.assert_called_once_with("whisper", "example/model", "en")
+
+    @mock.patch("dictate.logging_config.configure_logging")
+    @mock.patch("dictate.performance_audit.main", return_value=0)
+    def test_installed_app_audit_measures_its_own_bundle(
+        self,
+        audit_main: mock.Mock,
+        _configure_logging: mock.Mock,
+    ) -> None:
+        executable = "/Applications/Vox Terminal.app/Contents/MacOS/Vox Terminal"
+        with (
+            mock.patch.object(sys, "argv", ["vox-terminal", "--performance-audit"]),
+            mock.patch.object(sys, "executable", executable),
+            mock.patch.object(sys, "frozen", True, create=True),
+        ):
+            result = main()
+
+        self.assertEqual(result, 0)
+        arguments = audit_main.call_args.args[0]
+        self.assertEqual(
+            arguments[arguments.index("--app-path") + 1],
+            "/Applications/Vox Terminal.app",
+        )
+
+    @mock.patch("dictate.logging_config.configure_logging")
+    @mock.patch("dictate.performance_audit.main", return_value=0)
+    def test_source_audit_keeps_repository_default(
+        self,
+        audit_main: mock.Mock,
+        _configure_logging: mock.Mock,
+    ) -> None:
+        with mock.patch.object(sys, "argv", ["vox-terminal", "--performance-audit"]):
+            main()
+
+        self.assertNotIn("--app-path", audit_main.call_args.args[0])
+
+    def test_entry_point_defers_audio_keyboard_and_ml_imports(self) -> None:
+        probe = (
+            "import sys, dictate.__main__; "
+            "print(sorted(m for m in ('sounddevice', 'Quartz', 'pynput', 'mlx.core') "
+            "if m in sys.modules))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        self.assertEqual(result.stdout.strip(), "[]")
+
+    def test_module_entry_point_runs_main(self) -> None:
+        # `python -m dictate` is the documented debug command and the source-mode
+        # model-download child; it must actually dispatch to main(). --help keeps
+        # MLX out of the default suite while still proving argparse ran.
+        result = subprocess.run(
+            [sys.executable, "-m", "dictate", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        self.assertIn("--no-menubar", result.stdout)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,6 @@ from dictate.transcriber import (
     ModelUnavailableError,
     Transcriber,
     configure_offline_mode,
-    download_model,
 )
 
 
@@ -23,6 +22,8 @@ class OfflineModeTests(unittest.TestCase):
     def test_updates_already_imported_huggingface_state(self) -> None:
         from huggingface_hub import constants
 
+        # Leave the process offline afterwards even if an assertion fails.
+        self.addCleanup(configure_offline_mode, offline=True)
         configure_offline_mode(offline=False)
         self.assertFalse(constants.HF_HUB_OFFLINE)
 
@@ -58,6 +59,34 @@ class OfflineModeTests(unittest.TestCase):
 
         self.assertEqual(calls, [16_000, 16_000])
 
+    def test_auto_language_lets_whisper_detect(self) -> None:
+        seen: list[object] = []
+
+        def transcribe(_audio: object, **kwargs: object) -> dict[str, str]:
+            seen.append(kwargs["language"])
+            return {"text": "hola"}
+
+        Transcriber(model="cached/model", language="auto", transcribe_impl=transcribe).load()
+        Transcriber(model="cached/model", language="fr", transcribe_impl=transcribe).load()
+
+        self.assertEqual(seen, [None, "fr"])
+
+    def test_transcribe_after_close_does_not_reload(self) -> None:
+        calls: list[int] = []
+
+        def transcribe(audio: object, **_kwargs: object) -> dict[str, str]:
+            calls.append(audio.size)
+            return {"text": "ready"}
+
+        engine = Transcriber(model="cached/model", transcribe_impl=transcribe)
+        engine.load()
+        engine.close()
+
+        with self.assertRaises(ModelUnavailableError):
+            engine.transcribe(np.ones(800, dtype=np.float32))
+
+        self.assertEqual(calls, [16_000])
+
     @mock.patch("dictate.model_manager.resolve_cached_model", return_value=None)
     def test_missing_model_error_points_to_explicit_provisioning(
         self,
@@ -83,16 +112,6 @@ class OfflineModeTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "invalid weights"):
             engine.load()
-
-    @mock.patch("dictate.model_manager.ModelManager")
-    def test_legacy_download_helper_uses_provisioning_child(
-        self,
-        manager_type: mock.Mock,
-    ) -> None:
-        download_model("example/whisper", "en")
-
-        manager_type.assert_called_once_with("whisper", "example/whisper", "en")
-        manager_type.return_value.download.assert_called_once_with()
 
 
 @unittest.skipUnless(

@@ -7,6 +7,7 @@ import tempfile
 import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from types import TracebackType
 from typing import TextIO
 
 from .paths import DEFAULT_PATHS
@@ -21,9 +22,18 @@ def configure_logging(
     log_file: Path = DEFAULT_PATHS.log_file,
     *,
     foreground: bool = False,
+    to_file: bool = True,
 ) -> Path:
     """Configure durable app logging and optional terminal output."""
 
+    if not to_file:
+        logging.basicConfig(
+            level=logging.INFO,
+            format=LOG_FORMAT,
+            handlers=[logging.StreamHandler()],
+            force=True,
+        )
+        return log_file
     try:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         file_handler = _file_handler(log_file)
@@ -89,7 +99,7 @@ def _configure_crash_reporting(crash_file: Path) -> None:
 def _log_uncaught_exception(
     exception_type: type[BaseException],
     exception: BaseException,
-    traceback: object,
+    traceback: TracebackType | None,
 ) -> None:
     logging.critical(
         "Unhandled main-thread exception",
@@ -98,8 +108,9 @@ def _log_uncaught_exception(
 
 
 def _log_uncaught_thread_exception(args: threading.ExceptHookArgs) -> None:
+    exception = args.exc_value or args.exc_type()
     logging.critical(
         "Unhandled exception in thread %s",
         args.thread.name if args.thread is not None else "unknown",
-        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        exc_info=(args.exc_type, exception, args.exc_traceback),
     )

@@ -36,9 +36,7 @@ def mel_filterbank(
         raise ValueError("mel frequency range must fit within the Nyquist limit")
 
     fft_frequencies = np.linspace(0, sr / 2, 1 + n_fft // 2)
-    mel_frequencies = _mel_to_hz(
-        np.linspace(_hz_to_mel(fmin), _hz_to_mel(fmax), n_mels + 2)
-    )
+    mel_frequencies = _mel_to_hz(np.linspace(_hz_to_mel(fmin), _hz_to_mel(fmax), n_mels + 2))
     frequency_diff = np.diff(mel_frequencies)
     ramps = mel_frequencies[:, np.newaxis] - fft_frequencies[np.newaxis, :]
     weights = np.zeros((n_mels, int(1 + n_fft // 2)))
@@ -66,9 +64,7 @@ def _hz_to_mel(frequencies: float | np.ndarray) -> float | np.ndarray:
     frequency_array = np.atleast_1d(np.asanyarray(frequencies, dtype=float))
     mels = 3.0 * frequency_array / 200.0
     log_region = frequency_array >= 1_000.0
-    mels[log_region] = 15.0 + np.log(frequency_array[log_region] / 1_000.0) / (
-        np.log(6.4) / 27.0
-    )
+    mels[log_region] = 15.0 + np.log(frequency_array[log_region] / 1_000.0) / (np.log(6.4) / 27.0)
     return float(mels[0]) if scalar else mels
 
 
@@ -76,7 +72,5 @@ def _mel_to_hz(mels: np.ndarray) -> np.ndarray:
     mels = np.asanyarray(mels, dtype=float)
     frequencies = 200.0 * mels / 3.0
     log_region = mels >= 15.0
-    frequencies[log_region] = 1_000.0 * np.exp(
-        (np.log(6.4) / 27.0) * (mels[log_region] - 15.0)
-    )
+    frequencies[log_region] = 1_000.0 * np.exp((np.log(6.4) / 27.0) * (mels[log_region] - 15.0))
     return frequencies

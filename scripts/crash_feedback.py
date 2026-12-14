@@ -14,6 +14,10 @@ CRASH_BOUNDARY_PATTERNS = (
     "test_controller.py",
     "test_menubar.py",
     "test_logging_config.py",
+    "test_config.py",
+    "test_postprocess.py",
+    "test_postprocess_benchmark.py",
+    "test_settings.py",
 )
 
 
@@ -43,10 +47,7 @@ def main() -> int:
         completed_tests += count
         print(f"Crash feedback cycle {iteration}/{args.iterations}: {count} checks passed")
 
-    print(
-        f"Crash feedback loop passed: {completed_tests} checks across "
-        f"{args.iterations} cycles."
-    )
+    print(f"Crash feedback loop passed: {completed_tests} checks across {args.iterations} cycles.")
     return 0
 
 

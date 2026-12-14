@@ -4,12 +4,21 @@ version = "0.3.0"
 description = "Local macOS push-to-talk dictation for terminals and apps"
 readme = "README.md"
 requires-python = ">=3.11"
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3.11",
+]
 dependencies = [
-    "huggingface-hub",
+    # dictate/network.py and transcriber.py patch huggingface_hub.constants.
+    "huggingface-hub>=1.22,<2",
     "mlx-whisper==0.4.3",
     "numpy",
     "parakeet-mlx==0.5.2",
     "pynput",
+    "pyobjc-core",
+    "pyobjc-framework-ApplicationServices",
+    "pyobjc-framework-Cocoa",
     "pyobjc-framework-Quartz",
     "rumps",
     "sounddevice",
@@ -53,7 +62,7 @@ requires-dist = [
 
 [dependency-groups]
 build = ["pillow>=11", "pyinstaller>=6.14"]
-dev = ["ruff>=0.12"]
+dev = ["coverage>=7.6", "pip-audit>=2.7", "pyright>=1.1.390", "ruff>=0.12"]
 
 [tool.setuptools.packages.find]
 include = ["dictate*"]
@@ -63,8 +72,30 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "RET", "ARG", "PTH", "BLE", "S"]
+# Every subprocess call passes a fixed argument list without a shell; S603 flags
+# all of them regardless. Executables use absolute paths (S607 stays on).
+ignore = ["S603"]
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/*" = ["E402"]
-"tests/*" = ["E501"]
+# Fakes mirror real signatures; postprocess tests deliberately use dotless ı.
+"tests/*" = ["E501", "ARG", "RUF001", "S101", "S603", "S607"]
+
+[tool.pyright]
+include = ["dictate"]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+# typings/ holds Any-typed stubs for PyObjC modules, whose framework symbols
+# (NSPasteboard, CGEventPost, ...) only exist at runtime.
+stubPath = "typings"
+
+[tool.coverage.run]
+branch = true
+source = ["dictate"]
+
+[tool.coverage.report]
+# Ratchet: raise this as coverage improves; never lower it.
+fail_under = 72
+show_missing = true
+skip_covered = true

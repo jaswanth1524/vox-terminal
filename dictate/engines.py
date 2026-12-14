@@ -9,7 +9,15 @@ import numpy as np
 
 from .config import DEFAULT_PARAKEET_BEAM_SIZE, AppConfig
 from .mel import install_parakeet_librosa_shim
-from .transcriber import Transcriber, configure_offline_mode
+from .transcriber import ModelUnavailableError, Transcriber, configure_offline_mode
+
+
+class PreviewStream(Protocol):
+    """Incremental, approximate transcription used only for the live preview."""
+
+    def feed(self, audio: np.ndarray) -> str: ...
+
+    def close(self) -> None: ...
 
 
 class TranscriptionEngine(Protocol):
@@ -60,6 +68,19 @@ def _transcribe_parakeet_array(backend: Any, audio: np.ndarray, beam_size: int) 
     return str(results[0].text)
 
 
+# Clips longer than the largest warmed bucket (32 s at 16 kHz).
+LONG_CLIP_SAMPLES = 16_000 * 32
+
+
+def _clear_mlx_cache() -> None:
+    try:
+        import mlx.core as mx
+
+        mx.clear_cache()
+    except (ImportError, RuntimeError):
+        pass
+
+
 def _quantize_parakeet(backend: Any, bits: int) -> None:
     import mlx.core as mx
     import mlx.nn as nn
@@ -81,25 +102,48 @@ class ParakeetEngine:
     quantize_impl: QuantizeImpl = _quantize_parakeet
     name: str = field(default="parakeet", init=False)
     _backend: Any | None = field(default=None, init=False)
+    _closed: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         configure_offline_mode(offline=self.offline)
 
     def load(self) -> None:
+        self._closed = False
         if self._backend is not None:
             return
-        self._backend = self.loader(self.model)
+        backend = self.loader(self.model)
         if self.quantization_bits is not None:
-            self.quantize_impl(self._backend, self.quantization_bits)
+            self.quantize_impl(backend, self.quantization_bits)
         # Compile the bounded shapes used by short dictation before reporting ready.
         for seconds in (2, 4, 8):
-            self._transcribe_array(np.zeros(16_000 * seconds, dtype=np.float32))
+            self._transcribe_with(backend, np.zeros(16_000 * seconds, dtype=np.float32))
+        # Publish only a fully quantized and warmed backend; a failure above leaves
+        # the engine unloaded so the next load() retries from scratch.
+        self._backend = backend
 
     def transcribe(self, audio: np.ndarray) -> str:
+        if self._closed:
+            raise ModelUnavailableError("Parakeet engine was closed; call load() first.")
         self.load()
-        return self._transcribe_array(audio)
+        text = self._transcribe_array(audio)
+        if audio.size > LONG_CLIP_SAMPLES:
+            # Long clips leave large intermediate buffers in MLX's cache.
+            _clear_mlx_cache()
+        return text
+
+    def open_preview(self) -> PreviewStream:
+        """Start a streaming decode for the live preview.
+
+        Uses the original attention so the shared model is never rewired; the
+        final transcript still comes from a full pass over the recording.
+        """
+
+        if self._backend is None:
+            raise ModelUnavailableError("Parakeet engine is not loaded.")
+        return _ParakeetPreview(self._backend)
 
     def close(self) -> None:
+        self._closed = True
         self._backend = None
         gc.collect()
         try:
@@ -110,10 +154,14 @@ class ParakeetEngine:
             pass
 
     def _transcribe_array(self, audio: np.ndarray) -> str:
-        assert self._backend is not None
-        sample_rate = int(self._backend.preprocessor_config.sample_rate)
+        if self._backend is None:
+            raise ModelUnavailableError("Parakeet engine is not loaded.")
+        return self._transcribe_with(self._backend, audio)
+
+    def _transcribe_with(self, backend: Any, audio: np.ndarray) -> str:
+        sample_rate = int(backend.preprocessor_config.sample_rate)
         return self.transcribe_impl(
-            self._backend,
+            backend,
             _pad_to_bucket(audio, sample_rate),
             self.beam_size,
         )
@@ -152,3 +200,26 @@ def _cached_model_path(model: str) -> str:
 
     snapshot = resolve_cached_model(model)
     return str(snapshot) if snapshot is not None else model
+
+
+class _ParakeetPreview:
+    # Encoder frames of left/right attention context carried between chunks.
+    CONTEXT_SIZE = (256, 256)
+
+    def __init__(self, backend: Any) -> None:
+        self._stream: Any = backend.transcribe_stream(
+            context_size=self.CONTEXT_SIZE,
+            keep_original_attention=True,
+        )
+        self._stream.__enter__()  # a no-op with keep_original_attention=True
+
+    def feed(self, audio: np.ndarray) -> str:
+        import mlx.core as mx
+
+        self._stream.add_audio(mx.array(audio.astype(np.float32, copy=False)))
+        return str(self._stream.result.text).strip()
+
+    def close(self) -> None:
+        # __exit__ would restore attention (unchanged here) and clear MLX's
+        # global buffer cache mid-inference; dropping the stream is enough.
+        self._stream = None

@@ -8,9 +8,7 @@ from dictate.doctor import permission_target_description
 class DoctorTests(unittest.TestCase):
     def test_frozen_app_reports_bundle_as_permission_target(self) -> None:
         target = permission_target_description(
-            executable=(
-                "/Users/example/Applications/Vox Terminal.app/Contents/MacOS/Vox Terminal"
-            ),
+            executable=("/Users/example/Applications/Vox Terminal.app/Contents/MacOS/Vox Terminal"),
             frozen=True,
         )
 

@@ -31,10 +31,7 @@ def is_provisioning_process(
 
     arguments = sys.argv if argv is None else argv
     environment = os.environ if environ is None else environ
-    return (
-        environment.get(PROVISIONING_ENV) == "1"
-        and PROVISIONING_FLAG in arguments
-    )
+    return environment.get(PROVISIONING_ENV) == "1" and PROVISIONING_FLAG in arguments
 
 
 def install_runtime_network_policy() -> bool:
@@ -84,7 +81,8 @@ def _set_huggingface_offline(offline: bool) -> None:
 
     hub_constants = sys.modules.get("huggingface_hub.constants")
     if hub_constants is not None:
-        hub_constants.HF_HUB_OFFLINE = offline
+        # Module constant read at call time by huggingface_hub; patched in place.
+        setattr(hub_constants, "HF_HUB_OFFLINE", offline)  # noqa: B010
 
 
 def _offline_socket_audit_hook(event: str, args: tuple[Any, ...]) -> None:

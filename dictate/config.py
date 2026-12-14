@@ -1,19 +1,44 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
+import logging
+import shutil
+import time
 import tomllib
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from .fileio import atomic_write_text
 from .paths import DEFAULT_PATHS
 
 CONFIG_PATH = DEFAULT_PATHS.config
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 DEFAULT_PARAKEET_BEAM_SIZE = 2
+# Mirrors dictate.hotkey.HOTKEYS without importing pynput into config loading.
+SUPPORTED_HOTKEYS = (
+    "right_option",
+    "right_command",
+    "right_control",
+    "right_shift",
+    "f13",
+    "f14",
+    "f15",
+)
+# Bump when a key is renamed or reinterpreted, and register a step in _MIGRATIONS.
+CONFIG_VERSION = 1
+MAX_PHRASE_RULES = 100
+# Bound matcher construction and per-transcript work using the canonical rule key.
+MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH = 128
+
+
+@dataclass(frozen=True)
+class PhraseRule:
+    spoken: str
+    output: str
 
 
 @dataclass(frozen=True)
@@ -28,12 +53,26 @@ class AppConfig:
     language: str = "en"
     sounds: bool = True
     paste_mode: str = "clipboard"
+    # Input device name from macOS Sound settings; empty uses the system default.
+    input_device: str = ""
+    # Opt-in: keep the input stream open for a 0.3 s pre-roll so the first
+    # syllable is never clipped. macOS shows the microphone indicator meanwhile.
+    keep_microphone_open: bool = False
+    # Parakeet only: show an approximate transcript while recording.
+    live_preview: bool = False
     restore_clipboard: bool = True
+    # Wait before restoring the clipboard; apps known to read it late get 1 s.
+    clipboard_restore_delay_ms: int = 300
     min_recording_ms: int = 300
     max_recording_seconds: int = 120
     silence_rms_threshold: float = 0.002
     initial_prompt: str | None = None
     custom_vocabulary: tuple[str, ...] = ()
+    voice_commands_enabled: bool = True
+    # Opt-in: also treat "comma", "period", ... spoken mid-sentence as punctuation.
+    inline_voice_commands: bool = False
+    replacement_rules: tuple[PhraseRule, ...] = ()
+    voice_macros: tuple[PhraseRule, ...] = ()
     history_size: int = 20
     vad_auto_stop: bool = True
     vad_silence_seconds: float = 1.0
@@ -56,43 +95,227 @@ class AppConfig:
         return self.parakeet_model if self.engine == "parakeet" else self.model
 
 
-def load_config(path: Path = CONFIG_PATH) -> AppConfig:
+def _phrase_rules_from_toml(value: Any, key: str, path: Path) -> Any:
+    if not isinstance(value, list):
+        return value
+
+    rules: list[PhraseRule] = []
+    expected_keys = {"spoken", "output"}
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"{path}: {key} item {index} must be an inline table")
+        actual_keys = set(item)
+        if actual_keys != expected_keys:
+            missing = sorted(expected_keys - actual_keys)
+            unknown = sorted(actual_keys - expected_keys)
+            details: list[str] = []
+            if missing:
+                details.append(f"missing {', '.join(missing)}")
+            if unknown:
+                details.append(f"unknown {', '.join(unknown)}")
+            raise ValueError(f"{path}: {key} item {index} has {', '.join(details)}")
+        spoken = item["spoken"]
+        rules.append(
+            PhraseRule(
+                spoken=spoken.strip() if isinstance(spoken, str) else spoken,
+                output=item["output"],
+            )
+        )
+    return tuple(rules)
+
+
+def _normalized_spoken(spoken: str, *, ignore_trailing_punctuation: bool) -> str:
+    normalized = unicodedata.normalize("NFD", " ".join(spoken.split()).casefold())
+    if ignore_trailing_punctuation:
+        normalized = normalized.rstrip(".?!,").rstrip()
+    return normalized
+
+
+def _validate_phrase_rules(
+    rules: Any,
+    key: str,
+    path: Path,
+    *,
+    ignore_trailing_punctuation: bool = False,
+) -> None:
+    if not isinstance(rules, tuple):
+        raise ValueError(f"{path}: {key} must be a list of inline tables")
+    if len(rules) > MAX_PHRASE_RULES:
+        raise ValueError(f"{path}: {key} must contain at most {MAX_PHRASE_RULES} rules")
+
+    normalized_phrases: set[str] = set()
+    for index, rule in enumerate(rules, start=1):
+        if not isinstance(rule, PhraseRule):
+            raise ValueError(f"{path}: {key} item {index} must be a PhraseRule")
+        if not isinstance(rule.spoken, str) or not rule.spoken.strip():
+            raise ValueError(f"{path}: {key} item {index} spoken must be a non-empty string")
+        if "=>" in rule.spoken or "\n" in rule.spoken or "\r" in rule.spoken:
+            raise ValueError(f"{path}: {key} item {index} spoken cannot contain '=>' or a newline")
+        if not isinstance(rule.output, str) or not rule.output:
+            raise ValueError(f"{path}: {key} item {index} output must be a non-empty string")
+
+        normalized = _normalized_spoken(
+            rule.spoken,
+            ignore_trailing_punctuation=ignore_trailing_punctuation,
+        )
+        if not any(character.isalnum() for character in normalized):
+            raise ValueError(f"{path}: {key} item {index} spoken must contain a letter or number")
+        if len(normalized) > MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH:
+            raise ValueError(
+                f"{path}: {key} item {index} spoken must be at most "
+                f"{MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH} normalized characters"
+            )
+        if normalized in normalized_phrases:
+            raise ValueError(f"{path}: {key} contains duplicate spoken phrase {rule.spoken!r}")
+        normalized_phrases.add(normalized)
+
+
+# Settings that change which model is loaded or how it decodes. Anything else is
+# applied to the running service without reloading the model.
+ENGINE_FIELDS = frozenset(
+    {
+        "engine",
+        "model",
+        "parakeet_model",
+        "parakeet_beam_size",
+        "parakeet_quantization_bits",
+        "language",
+        "initial_prompt",
+        "custom_vocabulary",
+        "hotkey",
+    }
+)
+
+
+def requires_engine_reload(old: AppConfig, new: AppConfig) -> bool:
+    return any(getattr(old, name) != getattr(new, name) for name in ENGINE_FIELDS)
+
+
+def load_config(path: Path = CONFIG_PATH, *, strict: bool = True) -> AppConfig:
+    """Load configuration; ``strict=False`` ignores keys from other app versions."""
+
     if not path.exists():
         return AppConfig()
 
     with path.open("rb") as config_file:
         raw = tomllib.load(config_file)
 
-    allowed = {field.name for field in fields(AppConfig)}
-    unknown = sorted(set(raw) - allowed)
+    raw = _migrate(raw, path)
+    unknown = _unknown_keys(raw)
     if unknown:
         joined = ", ".join(unknown)
-        raise ValueError(f"Unknown config key(s) in {path}: {joined}")
+        if strict:
+            raise ValueError(f"Unknown config key(s) in {path}: {joined}")
+        logging.warning("Ignoring unknown config key(s) in %s: %s", path, joined)
+        for key in unknown:
+            del raw[key]
 
     if "custom_vocabulary" in raw and isinstance(raw["custom_vocabulary"], list):
         raw["custom_vocabulary"] = tuple(
-            term.strip() if isinstance(term, str) else term
-            for term in raw["custom_vocabulary"]
+            term.strip() if isinstance(term, str) else term for term in raw["custom_vocabulary"]
         )
+    for key in ("replacement_rules", "voice_macros"):
+        if key in raw:
+            raw[key] = _phrase_rules_from_toml(raw[key], key, path)
 
     config = AppConfig(**raw)
     validate_config(config, path)
     return config
 
 
+# Each step upgrades a raw table from version N to N + 1.
+_MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+
+
+def _migrate(raw: dict[str, Any], path: Path) -> dict[str, Any]:
+    version = raw.pop("config_version", 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError(f"{path}: config_version must be a positive integer")
+    if version > CONFIG_VERSION:
+        logging.warning(
+            "%s was written by a newer Vox Terminal (config_version %d); "
+            "unrecognized settings are ignored.",
+            path,
+            version,
+        )
+        return raw
+    while version < CONFIG_VERSION:
+        raw = _MIGRATIONS[version](raw)
+        version += 1
+    return raw
+
+
+def recover_config(path: Path = CONFIG_PATH) -> tuple[AppConfig, str | None]:
+    """Load leniently; on failure set the file aside and fall back to defaults.
+
+    Returns the config plus a user-facing message when recovery happened, so a
+    menu-bar app can explain why its settings were reset instead of exiting.
+    """
+
+    try:
+        return load_config(path, strict=False), None
+    except Exception as exc:  # noqa: BLE001 - any load failure resets to defaults
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup_path = path.with_name(f"{path.name}.bad-{stamp}")
+        try:
+            path.replace(backup_path)
+        except OSError as move_error:
+            logging.error("Could not set aside invalid config %s: %s", path, move_error)
+            return AppConfig(), (
+                f"Settings could not be loaded ({exc}). Defaults are in use; fix or remove {path}."
+            )
+        logging.error("Invalid config moved to %s: %s", backup_path, exc)
+        return AppConfig(), (
+            f"Settings could not be loaded ({exc}). Defaults are in use, and the "
+            f"previous file was saved as {backup_path}."
+        )
+
+
+_FIELD_TYPES: dict[str, tuple[type, ...]] = {
+    "bool": (bool,),
+    "int": (int,),
+    "float": (int, float),
+    "str": (str,),
+    "str | None": (str, type(None)),
+}
+
+
+def _validate_field_types(config: AppConfig, path: Path) -> None:
+    for config_field in fields(AppConfig):
+        expected = _FIELD_TYPES.get(str(config_field.type))
+        if expected is None:
+            continue
+        value = getattr(config, config_field.name)
+        # bool is an int subclass; reject it for numeric settings.
+        if isinstance(value, bool) and bool not in expected:
+            valid = False
+        else:
+            valid = isinstance(value, expected)
+        if not valid:
+            names = " or ".join(
+                "none" if kind is type(None) else kind.__name__ for kind in expected
+            )
+            raise ValueError(
+                f"{path}: {config_field.name} must be {names}, not {type(value).__name__}"
+            )
+
+
 def validate_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
+    _validate_field_types(config, path)
     if config.engine not in {"whisper", "parakeet"}:
         raise ValueError(f"{path}: engine must be 'whisper' or 'parakeet'")
-    if config.hotkey != "right_option":
-        raise ValueError(f"{path}: only hotkey = 'right_option' is supported")
+    if config.hotkey not in SUPPORTED_HOTKEYS:
+        raise ValueError(f"{path}: hotkey must be one of {', '.join(SUPPORTED_HOTKEYS)}")
     if config.parakeet_beam_size < 1 or config.parakeet_beam_size > 5:
         raise ValueError(f"{path}: parakeet_beam_size must be between 1 and 5")
     if config.parakeet_quantization_bits not in {0, 3, 4, 8}:
         raise ValueError(f"{path}: parakeet_quantization_bits must be 0, 3, 4, or 8")
-    if config.mode not in {"hold", "toggle"}:
-        raise ValueError(f"{path}: mode must be 'hold' or 'toggle'")
+    if config.mode not in {"hold", "toggle", "hybrid"}:
+        raise ValueError(f"{path}: mode must be 'hold', 'toggle', or 'hybrid'")
     if config.paste_mode not in {"clipboard", "keystroke"}:
         raise ValueError(f"{path}: paste_mode must be 'clipboard' or 'keystroke'")
+    if not 50 <= config.clipboard_restore_delay_ms <= 5_000:
+        raise ValueError(f"{path}: clipboard_restore_delay_ms must be between 50 and 5000")
     if config.min_recording_ms < 0:
         raise ValueError(f"{path}: min_recording_ms must be non-negative")
     if config.max_recording_seconds <= 0:
@@ -103,6 +326,15 @@ def validate_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         raise ValueError(f"{path}: custom_vocabulary must be a list of strings")
     if not all(isinstance(term, str) and term.strip() for term in config.custom_vocabulary):
         raise ValueError(f"{path}: custom_vocabulary must contain only non-empty strings")
+    if not isinstance(config.voice_commands_enabled, bool):
+        raise ValueError(f"{path}: voice_commands_enabled must be a boolean")
+    _validate_phrase_rules(config.replacement_rules, "replacement_rules", path)
+    _validate_phrase_rules(
+        config.voice_macros,
+        "voice_macros",
+        path,
+        ignore_trailing_punctuation=True,
+    )
     if config.history_size < 0:
         raise ValueError(f"{path}: history_size must be non-negative")
     if config.vad_silence_seconds <= 0:
@@ -113,31 +345,18 @@ def validate_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         raise ValueError(f"{path}: vad_poll_seconds must be positive")
 
 
+# Fields rendered as TOML arrays after the scalar settings.
+_LIST_FIELDS = ("custom_vocabulary", "replacement_rules", "voice_macros")
+
+
 def as_toml(config: AppConfig | None = None) -> str:
     config = config or AppConfig()
     values: dict[str, Any] = {
-        "engine": config.engine,
-        "hotkey": config.hotkey,
-        "mode": config.mode,
-        "model": config.model,
-        "parakeet_model": config.parakeet_model,
-        "parakeet_beam_size": config.parakeet_beam_size,
-        "parakeet_quantization_bits": config.parakeet_quantization_bits,
-        "language": config.language,
-        "sounds": config.sounds,
-        "paste_mode": config.paste_mode,
-        "restore_clipboard": config.restore_clipboard,
-        "min_recording_ms": config.min_recording_ms,
-        "max_recording_seconds": config.max_recording_seconds,
-        "silence_rms_threshold": config.silence_rms_threshold,
-        "initial_prompt": config.initial_prompt,
-        "history_size": config.history_size,
-        "vad_auto_stop": config.vad_auto_stop,
-        "vad_silence_seconds": config.vad_silence_seconds,
-        "vad_min_speech_seconds": config.vad_min_speech_seconds,
-        "vad_poll_seconds": config.vad_poll_seconds,
+        config_field.name: getattr(config, config_field.name)
+        for config_field in fields(AppConfig)
+        if config_field.name not in _LIST_FIELDS
     }
-    lines = []
+    lines = [f"config_version = {CONFIG_VERSION}"]
     for key, value in values.items():
         if value is None:
             continue
@@ -153,11 +372,19 @@ def as_toml(config: AppConfig | None = None) -> str:
             json.dumps(term, ensure_ascii=False) for term in config.custom_vocabulary
         )
         lines.append(f"custom_vocabulary = [{quoted}]")
+    for key, rules in (
+        ("replacement_rules", config.replacement_rules),
+        ("voice_macros", config.voice_macros),
+    ):
+        if rules:
+            rendered_rules = ", ".join(
+                "{ spoken = "
+                f"{json.dumps(rule.spoken, ensure_ascii=False)}, output = "
+                f"{json.dumps(rule.output, ensure_ascii=False)} }}"
+                for rule in rules
+            )
+            lines.append(f"{key} = [{rendered_rules}]")
     return "\n".join(lines) + "\n"
-
-
-def as_toml_example(config: AppConfig | None = None) -> str:
-    return as_toml(config)
 
 
 def save_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
@@ -165,17 +392,24 @@ def save_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
 
     validate_config(config, path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        dir=path.parent,
-    )
-    temporary_path = Path(temporary_name)
+    _backup_if_unknown_keys(path)
+    atomic_write_text(path, as_toml(config))
+
+
+def _unknown_keys(raw: dict[str, Any]) -> list[str]:
+    allowed = {field.name for field in fields(AppConfig)} | {"config_version"}
+    return sorted(set(raw) - allowed)
+
+
+def _backup_if_unknown_keys(path: Path) -> None:
+    """Keep settings written by another app version before rewriting them away."""
+
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as config_file:
-            config_file.write(as_toml(config))
-            config_file.flush()
-            os.fsync(config_file.fileno())
-        os.replace(temporary_path, path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+        with path.open("rb") as config_file:
+            raw = tomllib.load(config_file)
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        return
+    if _unknown_keys(raw):
+        backup_path = path.with_name(f"{path.name}.bak")
+        shutil.copy2(path, backup_path)
+        logging.warning("Backed up config with unknown keys to %s", backup_path)

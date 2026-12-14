@@ -10,3 +10,5 @@ dist/
 build/
 *.icns
 *.egg-info/
+.coverage
+.coverage.*

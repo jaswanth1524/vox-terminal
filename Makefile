@@ -1,18 +1,39 @@
 PERFORMANCE_ITERATIONS ?= 100
+# Local p95 budget; CI overrides it for slower shared runners.
+POSTPROCESS_BUDGET_MS ?= 2.0
 
-.PHONY: setup lint test crash-check benchmark performance icon app install release-check verify release clean
+.PHONY: setup lint typecheck test coverage audit check crash-check benchmark performance icon app install release-check verify release clean
 
 setup:
 	sh scripts/bootstrap.sh
 
 lint:
 	uv run --frozen --group dev ruff check .
+	uv run --frozen --group dev ruff format --check .
+
+typecheck:
+	uv run --frozen --group dev pyright
 
 test:
 	uv run --frozen python -m unittest discover -s tests
 
+coverage:
+	uv run --frozen --group dev coverage run -m unittest discover -s tests
+	uv run --frozen --group dev coverage report
+
+# Queries vulnerability databases, so it needs network access (CI runs it).
+audit:
+	mkdir -p build
+	uv export --frozen --no-emit-project --no-dev --format requirements-txt -o build/requirements-audit.txt
+	uv run --frozen --group dev pip-audit --disable-pip --require-hashes --progress-spinner off -r build/requirements-audit.txt
+
+# Offline source gates: lint, types, and tests with the coverage floor.
+check: lint typecheck coverage
+	uv lock --check
+
 crash-check:
 	uv run --frozen python scripts/crash_feedback.py
+	uv run --frozen python scripts/benchmark_postprocess.py --budget-ms $(POSTPROCESS_BUDGET_MS)
 
 benchmark:
 	uv run --frozen python scripts/benchmark_latency.py
@@ -33,7 +54,7 @@ install: app
 release-check:
 	sh scripts/verify_app.sh
 
-verify: lint test app release-check
+verify: check app release-check
 
 release: app release-check
 	sh scripts/package_release.sh
