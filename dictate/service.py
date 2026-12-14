@@ -15,7 +15,7 @@ from .network import install_runtime_network_policy
 # This must run before importing engine and Hugging Face-adjacent modules.
 install_runtime_network_policy()
 
-from .config import AppConfig, requires_engine_reload  # noqa: E402
+from .config import AppConfig, requires_engine_reload, split_key_actions  # noqa: E402
 from .continuity import Insertion, spaced, undo_count  # noqa: E402
 from .doctor import permission_target_description  # noqa: E402
 from .engines import TranscriptionEngine, build_engine  # noqa: E402
@@ -122,6 +122,7 @@ class DictateService:
         self._preview_stop: threading.Event | None = None
         self._preview_thread: threading.Thread | None = None
         self._preview_callback: PreviewCallback | None = None
+        self._notice_callback: Callable[[str], None] | None = None
         self._sounds: dict[str, Any] = {}
         # What the last dictation inserted and where, for spacing and undo.
         self._last_insertion: Insertion | None = None
@@ -137,6 +138,20 @@ class DictateService:
         """Receive live preview text while recording; None means hide it."""
 
         self._preview_callback = callback
+
+    def set_notice_callback(self, callback: Callable[[str], None] | None) -> None:
+        """Receive short informational messages that are not errors."""
+
+        self._notice_callback = callback
+
+    def _notice(self, message: str) -> None:
+        callback = self._notice_callback
+        if callback is None:
+            return
+        try:
+            callback(message)
+        except Exception:
+            logging.exception("Notice callback failed.")
 
     def input_level(self) -> float:
         level = getattr(self.recorder, "level", None)
@@ -357,9 +372,9 @@ class DictateService:
 
         count, reason = undo_count(self._last_insertion, self._frontmost_pid(), time.monotonic())
         if count is None:
+            # A safety refusal, not a failure: tell the user without an error state.
             logging.info("Undo refused: %s", reason)
-            self.last_error = reason
-            self._set_status(ServiceStatus.ERROR)
+            self._notice(f"Nothing undone: {reason}")
             return False
         try:
             self._delete_backward(count)
@@ -834,12 +849,24 @@ class DictateService:
             logging.info("No speech detected; nothing pasted.")
             return None
         postprocess_finished_ns = time.perf_counter_ns()
+        text, keys = split_key_actions(cleaned)
         # Record first so a failed paste never loses the transcript.
-        self.history.add(cleaned)
+        if text:
+            self.history.add(text)
         pid = self._frontmost_pid()
-        inserted = spaced(cleaned, self._last_insertion, pid, time.monotonic())
-        self.injector.inject(inserted)
-        self._last_insertion = Insertion(inserted, pid, time.monotonic())
+        inserted = spaced(text, self._last_insertion, pid, time.monotonic()) if text else ""
+        if inserted:
+            self.injector.inject(inserted)
+        if keys:
+            press = getattr(self.injector, "press_keys", None)
+            if press is None:
+                logging.warning("This paste mode cannot press keys; skipped %s.", keys)
+            else:
+                press(keys)
+        # A pressed Return may already have sent the text: never offer to undo it.
+        self._last_insertion = (
+            Insertion(inserted, pid, time.monotonic()) if inserted and not keys else None
+        )
         paste_finished_ns = time.perf_counter_ns()
         sample = LatencySample(
             engine=getattr(self.transcriber, "name", self.config.engine),

@@ -230,6 +230,9 @@ class DictateMenuBar(rumps.App):
         set_preview = getattr(self.service, "set_preview_callback", None)
         if set_preview is not None:
             set_preview(lambda text: AppHelper.callAfter(self._show_preview, text))
+        set_notice = getattr(self.service, "set_notice_callback", None)
+        if set_notice is not None:
+            set_notice(lambda message: AppHelper.callAfter(self._show_notice, message))
         worker = threading.Thread(target=self._start_service, daemon=True)
         worker.start()
         threading.Thread(target=self._check_permissions_on_launch, daemon=True).start()
@@ -547,6 +550,12 @@ class DictateMenuBar(rumps.App):
             self.title = STATUS_TITLES["recording"] + level_bar(level())
         except Exception:  # noqa: BLE001 - UI boundary
             logging.debug("Could not read input level.", exc_info=True)
+
+    def _show_notice(self, message: str) -> None:
+        try:
+            rumps.notification(title="Vox Terminal", subtitle="", message=message)
+        except Exception:  # noqa: BLE001 - notifications are best-effort
+            logging.info("Notice: %s", message)
 
     def _show_preview(self, text: str | None) -> None:
         try:

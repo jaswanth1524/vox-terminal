@@ -127,7 +127,8 @@ common function word ("And", "The", "To", ...) is lowercased when the previous
 dictation did not end a sentence. Say **"delete that"** (or "scratch
 that") on its own, or choose **Undo Last Dictation**, to remove the previous
 dictation; undo only runs in the same app within a minute, and refuses
-multi-line text or emoji, where Backspace counts are unreliable.
+multi-line text or emoji, where Backspace counts are unreliable. A refused
+undo shows a notification explaining why rather than an error.
 
 Menu-bar states:
 
@@ -244,14 +245,26 @@ final pass starts as soon as that step ends.
 
 ### Voice commands and replacements
 
-Set `inline_voice_commands = true` (off by default) to also turn spoken
-`comma`, `period`, `question mark`, `exclamation mark`, `colon`, and `semicolon`
-into punctuation inside a sentence. It cannot tell "the period of time" from a
+Set `inline_voice_commands = true` (Settings: **Spoken punctuation
+mid-sentence**, off by default) to also use commands inside a sentence:
+
+| Say | Result |
+| --- | --- |
+| `comma`, `period`/`full stop`, `question mark`, `exclamation mark`, `colon`, `semicolon`, `ellipsis` | the mark, attached to the previous word |
+| `new line`, `new paragraph` | a line or paragraph break |
+| `open paren` … `close paren`, `open quote` … `close quote` | `(…)`, `"…"` hugging the words inside |
+| `hyphen`, `no space` | joins the neighbouring words: `e-mail`, `foobar` |
+| `dash` | ` — ` |
+| `capitalize <word>`, `all caps <word>` | `Word`, `WORD` |
+
+So "hello comma new line open paren see you close paren" becomes
+`hello,` / `(see you)` on two lines. It cannot tell "the period of time" from a
 command, which is why it is opt-in.
 
 Voice commands match only a complete utterance, ignoring capitalization and
 trailing sentence punctuation. Built-in commands include `new line`,
-`new paragraph`, `tab`, quote marks, and common punctuation. Say `literal`
+`new paragraph`, `tab`, quote marks, parentheses, `dash`, `hyphen`,
+`ellipsis`, and common punctuation. Say `literal`
 before a phrase to bypass commands and replacements, such as
 `literal new paragraph`.
 
@@ -260,6 +273,12 @@ example `cube control` → `kubectl`. Custom voice macros also require a complet
 utterance and override built-in commands. Settings accepts one rule per line as
 `spoken => output`; use `\n`, `\r`, `\s`, `\t`, `\uXXXX`, and `\\` for
 newlines, carriage returns, spaces, tabs, other characters, and backslashes. Use `\s` when leading or trailing spaces must be preserved.
+An output may end with key presses: `{return}` (or `{enter}`) and `{tab}`, for
+example `send it => Thanks!{return}` or `submit => {return}`. The keys are
+pressed after the text is pasted, and only at the end of an output, so a
+Return can never land between two pastes. A dictation that pressed keys cannot
+be undone. In Keystroke paste mode, line breaks and tabs are sent as real
+Return and Tab keys.
 Rules and macro output are stored locally as plaintext in the existing config
 file. Each list accepts up to 100 rules, with spoken phrases capped at 128
 canonical normalized characters to keep matching latency predictable. Spoken

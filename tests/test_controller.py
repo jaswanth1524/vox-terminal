@@ -176,6 +176,25 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(injector.injected, ["hello"])
             controller.stop()
 
+    def test_notices_reach_the_ui_across_service_restarts(self) -> None:
+        notices: list[str] = []
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch("dictate.service.HotkeyListener"),
+            mock.patch("dictate.service.frontmost_pid", return_value=None),
+        ):
+            controller = self._real_service_controller(temp_dir, FakeTranscriber(), FakeInjector())
+            controller.set_notice_callback(notices.append)
+            self.assertTrue(controller.start())
+            controller._service._notice("first")  # type: ignore[union-attr]
+            self.assertTrue(
+                controller.apply_config(replace(controller.config, parakeet_beam_size=1))
+            )
+            controller._service._notice("after restart")  # type: ignore[union-attr]
+            controller.stop()
+
+        self.assertEqual(notices, ["first", "after restart"])
+
     def test_engine_change_restarts_service(self) -> None:
         transcriber = FakeTranscriber()
         with (

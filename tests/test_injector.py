@@ -286,3 +286,75 @@ class KeystrokeInjectorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeyActionTests(unittest.TestCase):
+    def test_keystroke_mode_sends_real_return_and_tab_keys(self) -> None:
+        from Quartz import CGEventGetIntegerValueField, kCGKeyboardEventKeycode
+
+        injector = KeystrokeInjector(key_delay_seconds=0, trust_check=lambda: True)
+        posted: list[object] = []
+        with mock.patch.object(
+            KeystrokeInjector, "_post", side_effect=lambda down, _up: posted.append(down)
+        ):
+            injector.inject("a\nb\tc\r\nd")
+
+        codes = [CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) for event in posted]
+        # Typed chunks carry keycode 0; Return is 36 and Tab is 48.
+        self.assertEqual(codes, [0, 36, 0, 48, 0, 36, 0])
+
+    def test_press_keys_posts_named_keys_in_order(self) -> None:
+        from Quartz import CGEventGetIntegerValueField, kCGKeyboardEventKeycode
+
+        from dictate.injector import press_keys
+
+        posted: list[object] = []
+        with mock.patch(
+            "dictate.injector.CGEventPost", side_effect=lambda _tap, event: posted.append(event)
+        ):
+            press_keys(("tab", "return"), trust_check=lambda: True)
+
+        codes = [CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode) for e in posted]
+        self.assertEqual(codes, [48, 48, 36, 36])
+
+    def test_press_keys_refuses_without_accessibility_or_for_unknown_keys(self) -> None:
+        from dictate.injector import press_keys
+
+        with mock.patch("dictate.injector.CGEventPost") as post:
+            with self.assertRaises(InjectionError):
+                press_keys(("return",), trust_check=lambda: False)
+            with self.assertRaisesRegex(InjectionError, "Unknown key"):
+                press_keys(("escape",), trust_check=lambda: True)
+        post.assert_not_called()
+
+    def test_clipboard_keys_wait_longer_for_slow_apps(self) -> None:
+        from dictate.injector import (
+            KEYS_AFTER_PASTE_SECONDS,
+            SLOW_APP_KEYS_AFTER_PASTE_SECONDS,
+        )
+
+        for slow, expected in (
+            (False, KEYS_AFTER_PASTE_SECONDS),
+            (True, SLOW_APP_KEYS_AFTER_PASTE_SECONDS),
+        ):
+            injector = ClipboardInjector(trust_check=lambda: True, slow_app_check=lambda s=slow: s)
+            with (
+                self.subTest(slow=slow),
+                mock.patch("dictate.injector.time.sleep") as sleep,
+                mock.patch("dictate.injector.press_keys") as press,
+            ):
+                injector.press_keys(("return",))
+                sleep.assert_called_once_with(expected)
+                press.assert_called_once()
+
+    def test_long_backspace_runs_are_paced(self) -> None:
+        from dictate.injector import BACKSPACE_BATCH, delete_backward
+
+        with (
+            mock.patch("dictate.injector.CGEventPost") as post,
+            mock.patch("dictate.injector.time.sleep") as sleep,
+        ):
+            delete_backward(BACKSPACE_BATCH * 3, trust_check=lambda: True)
+
+        self.assertEqual(post.call_count, BACKSPACE_BATCH * 3 * 2)
+        self.assertEqual(sleep.call_count, 2)  # between batches, not after the last

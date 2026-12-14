@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -20,6 +21,13 @@ from Quartz import (
 
 V_KEY_CODE = 9
 DELETE_KEY_CODE = 51
+KEY_CODES = {"return": 36, "tab": 48}
+# Keys after a paste wait for the target app to read the clipboard first.
+KEYS_AFTER_PASTE_SECONDS = 0.05
+SLOW_APP_KEYS_AFTER_PASTE_SECONDS = 0.3
+# Long Backspace runs pause briefly so slow apps do not drop key events.
+BACKSPACE_BATCH = 10
+BACKSPACE_BATCH_PAUSE_SECONDS = 0.005
 # CGEventKeyboardSetUnicodeString accepts at most 20 UTF-16 code units per event.
 MAX_UTF16_UNITS_PER_EVENT = 20
 # nspasteboard.org markers that ask clipboard managers not to record an entry.
@@ -211,6 +219,17 @@ class ClipboardInjector:
                     self._restore_quietly(pasteboard, previous)
                 raise InjectionError(f"Could not paste transcript: {exc}") from exc
 
+    def press_keys(self, keys: tuple[str, ...]) -> None:
+        """Press keys after a paste, once the target app has read the clipboard."""
+
+        if not keys:
+            return
+        delay = KEYS_AFTER_PASTE_SECONDS
+        if self.slow_app_check():
+            delay = SLOW_APP_KEYS_AFTER_PASTE_SECONDS
+        time.sleep(delay)
+        press_keys(keys, trust_check=self.trust_check)
+
     def _get_pasteboard(self) -> Pasteboard:
         if self._pasteboard is None:
             self._pasteboard = self.pasteboard_factory()
@@ -298,8 +317,17 @@ class KeystrokeInjector:
             raise InjectionError(ACCESSIBILITY_REQUIRED_MESSAGE)
         # Build every event before posting any: if Quartz fails, it fails before
         # a single character lands, instead of leaving half a transcript typed.
+        # Line breaks and tabs are real Return/Tab keys: some apps ignore them
+        # as typed Unicode.
         try:
-            events = [self._chunk_events(chunk) for chunk in utf16_chunks(text)]
+            events = []
+            for part in re.split(r"(\n|\t)", text.replace("\r\n", "\n")):
+                if part == "\n":
+                    events.append(_key_events(KEY_CODES["return"]))
+                elif part == "\t":
+                    events.append(_key_events(KEY_CODES["tab"]))
+                elif part:
+                    events.extend(self._chunk_events(chunk) for chunk in utf16_chunks(part))
         except Exception as exc:
             raise InjectionError(f"Could not type transcript: {exc}") from exc
         for key_down, key_up in events:
@@ -318,6 +346,37 @@ class KeystrokeInjector:
         return key_down, key_up
 
     def _post(self, key_down: Any, key_up: Any) -> None:
+        CGEventPost(kCGHIDEventTap, key_down)
+        CGEventPost(kCGHIDEventTap, key_up)
+
+    def press_keys(self, keys: tuple[str, ...]) -> None:
+        press_keys(keys, trust_check=self.trust_check)
+
+
+def _key_events(key_code: int) -> tuple[Any, Any]:
+    key_down = CGEventCreateKeyboardEvent(None, key_code, True)
+    key_up = CGEventCreateKeyboardEvent(None, key_code, False)
+    if key_down is None or key_up is None:
+        raise InjectionError("Quartz could not create keyboard events")
+    return key_down, key_up
+
+
+def press_keys(
+    keys: tuple[str, ...],
+    *,
+    trust_check: Callable[[], bool] = accessibility_trusted,
+) -> None:
+    """Press named keys (see KEY_CODES) in the focused app, in order."""
+
+    if not keys:
+        return
+    if not trust_check():
+        raise InjectionError(ACCESSIBILITY_REQUIRED_MESSAGE)
+    try:
+        events = [_key_events(KEY_CODES[key]) for key in keys]
+    except KeyError as exc:
+        raise InjectionError(f"Unknown key: {exc.args[0]}") from exc
+    for key_down, key_up in events:
         CGEventPost(kCGHIDEventTap, key_down)
         CGEventPost(kCGHIDEventTap, key_up)
 
@@ -341,10 +400,9 @@ def delete_backward(count: int, *, trust_check: Callable[[], bool] = accessibili
         return
     if not trust_check():
         raise InjectionError(ACCESSIBILITY_REQUIRED_MESSAGE)
-    for _ in range(count):
-        key_down = CGEventCreateKeyboardEvent(None, DELETE_KEY_CODE, True)
-        key_up = CGEventCreateKeyboardEvent(None, DELETE_KEY_CODE, False)
-        if key_down is None or key_up is None:
-            raise InjectionError("Quartz could not create keyboard events")
+    for index in range(count):
+        key_down, key_up = _key_events(DELETE_KEY_CODE)
         CGEventPost(kCGHIDEventTap, key_down)
         CGEventPost(kCGHIDEventTap, key_up)
+        if index % BACKSPACE_BATCH == BACKSPACE_BATCH - 1 and index + 1 < count:
+            time.sleep(BACKSPACE_BATCH_PAUSE_SECONDS)

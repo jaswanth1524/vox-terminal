@@ -418,3 +418,21 @@ class ConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeyActionConfigTests(unittest.TestCase):
+    def test_split_key_actions(self) -> None:
+        from dictate.config import split_key_actions
+
+        self.assertEqual(split_key_actions("Thanks{return}"), ("Thanks", ("return",)))
+        self.assertEqual(split_key_actions("{Enter}"), ("", ("return",)))
+        self.assertEqual(split_key_actions("a{tab}{return} "), ("a", ("tab", "return")))
+        self.assertEqual(split_key_actions("plain"), ("plain", ()))
+        self.assertEqual(split_key_actions("{braces} stay"), ("{braces} stay", ()))
+
+    def test_keys_are_only_allowed_at_the_end(self) -> None:
+        from dictate.config import AppConfig, PhraseRule, validate_config
+
+        validate_config(AppConfig(voice_macros=(PhraseRule("send", "ok{return}"),)))
+        with self.assertRaisesRegex(ValueError, "only at the end"):
+            validate_config(AppConfig(voice_macros=(PhraseRule("bad", "a{return}b"),)))

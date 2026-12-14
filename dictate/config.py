@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import time
 import tomllib
@@ -19,6 +20,27 @@ DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 DEFAULT_PARAKEET_BEAM_SIZE = 2
 DEFAULT_SILENCE_RMS_THRESHOLD = 0.002
+
+# Keys a rule output may press after its text, written as {return}, {enter}
+# (an alias of return), or {tab}. Only at the end: pressing a key between two
+# pastes would race apps that read the clipboard late.
+_KEY_TOKEN = re.compile(r"\{(return|enter|tab)\}", re.IGNORECASE)
+_TRAILING_KEYS = re.compile(r"(?:\{(?:return|enter|tab)\})+\s*\Z", re.IGNORECASE)
+
+
+def split_key_actions(output: str) -> tuple[str, tuple[str, ...]]:
+    """Split trailing key tokens off ``output``: "Hi{return}" -> ("Hi", ("return",))."""
+
+    match = _TRAILING_KEYS.search(output)
+    if match is None:
+        return output, ()
+    keys = tuple(
+        "return" if key.casefold() == "enter" else key.casefold()
+        for key in _KEY_TOKEN.findall(match.group())
+    )
+    return output[: match.start()], keys
+
+
 # Mirrors dictate.hotkey.HOTKEYS without importing pynput into config loading.
 SUPPORTED_HOTKEYS = (
     "right_option",
@@ -154,6 +176,11 @@ def _validate_phrase_rules(
             raise ValueError(f"{path}: {key} item {index} spoken cannot contain '=>' or a newline")
         if not isinstance(rule.output, str) or not rule.output:
             raise ValueError(f"{path}: {key} item {index} output must be a non-empty string")
+        if _KEY_TOKEN.search(split_key_actions(rule.output)[0]):
+            raise ValueError(
+                f"{path}: {key} item {index} output may use {{return}}, {{enter}}, or "
+                "{tab} only at the end"
+            )
 
         normalized = _normalized_spoken(
             rule.spoken,

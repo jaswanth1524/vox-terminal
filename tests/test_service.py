@@ -715,13 +715,72 @@ class ServiceTests(unittest.TestCase):
         pids = iter([42, 99])
         service._frontmost_pid = lambda: next(pids)
         service._delete_backward = deleted.append
+        notices: list[str] = []
+        service.set_notice_callback(notices.append)
         service._transcribe_and_inject(_recording())
 
         self.assertFalse(service.undo_last_insertion())
 
         self.assertEqual(deleted, [])
-        self.assertEqual(service.status, "error")
-        self.assertIn("only in the app", service.last_error or "")
+        # A safety refusal is a notice, not an error state.
+        self.assertEqual(service.status, "idle")
+        self.assertEqual(len(notices), 1)
+        self.assertIn("only in the app", notices[0])
+
+    def test_macro_keys_are_pressed_after_the_text_and_block_undo(self) -> None:
+        class KeyInjector(FakeInjector):
+            def __init__(self) -> None:
+                super().__init__()
+                self.events: list[object] = []
+
+            def inject(self, text: str) -> None:
+                super().inject(text)
+                self.events.append(text)
+
+            def press_keys(self, keys: tuple[str, ...]) -> None:
+                self.events.append(keys)
+
+        transcriber = FakeTranscriber()
+        transcriber.transcribe = lambda _audio: "Send it"  # type: ignore[method-assign]
+        injector = KeyInjector()
+        service = DictateService(
+            AppConfig(
+                sounds=False,
+                voice_macros=(PhraseRule("send it", "Thanks{return}"),),
+            ),
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=injector,
+        )
+
+        service._transcribe_and_inject(_recording())
+
+        self.assertEqual(injector.events, ["Thanks", ("return",)])
+        self.assertEqual(service.history.latest().text, "Thanks")  # type: ignore[union-attr]
+        self.assertIsNone(service._last_insertion)
+
+    def test_key_only_macro_presses_without_pasting(self) -> None:
+        class KeyInjector(FakeInjector):
+            def __init__(self) -> None:
+                super().__init__()
+                self.keys: list[tuple[str, ...]] = []
+
+            def press_keys(self, keys: tuple[str, ...]) -> None:
+                self.keys.append(keys)
+
+        transcriber = FakeTranscriber()
+        transcriber.transcribe = lambda _audio: "Submit."  # type: ignore[method-assign]
+        injector = KeyInjector()
+        service = DictateService(
+            AppConfig(sounds=False, voice_macros=(PhraseRule("submit", "{enter}"),)),
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=injector,
+        )
+
+        service._transcribe_and_inject(_recording())
+
+        self.assertEqual(injector.injected, [])
+        self.assertEqual(injector.keys, [("return",)])
+        self.assertIsNone(service.history.latest())
 
     def test_keep_microphone_open_opens_on_start_and_closes_on_stop(self) -> None:
         class PersistentRecorder(FakeRecorder):

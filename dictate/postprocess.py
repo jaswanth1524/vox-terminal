@@ -38,22 +38,57 @@ BUILTIN_VOICE_COMMANDS = (
     PhraseRule("exclamation mark", "!"),
     PhraseRule("colon", ":"),
     PhraseRule("semicolon", ";"),
+    PhraseRule("open paren", "("),
+    PhraseRule("close paren", ")"),
+    PhraseRule("ellipsis", "..."),
+    PhraseRule("dash", "—"),
+    PhraseRule("hyphen", "-"),
 )
 
 # Spoken alone, these remove the previous dictation instead of inserting text.
 UNDO_COMMANDS = frozenset({"delete that", "scratch that", "undo that"})
-# Spoken punctuation recognized inside a sentence when inline commands are on.
-INLINE_PUNCTUATION = {
-    "question mark": "?",
-    "exclamation mark": "!",
-    "exclamation point": "!",
-    "semicolon": ";",
-    "comma": ",",
-    "period": ".",
-    "colon": ":",
+# Commands recognized inside a sentence when inline commands are on, with how
+# each joins its neighbours:
+#   left   - attaches to the previous word: "hello comma world" -> "hello, world"
+#   right  - attaches to the next word: "open paren aside" -> "(aside"
+#   join   - no space on either side: "e hyphen mail" -> "e-mail"
+#   spaced - one space on each side: "dash" -> " — "
+#   break  - line break, no spaces around it
+#   cap / upper - capitalize / uppercase the next word only
+INLINE_COMMANDS: dict[str, tuple[str, str]] = {
+    "question mark": ("left", "?"),
+    "exclamation mark": ("left", "!"),
+    "exclamation point": ("left", "!"),
+    "semicolon": ("left", ";"),
+    "comma": ("left", ","),
+    "period": ("left", "."),
+    "full stop": ("left", "."),
+    "colon": ("left", ":"),
+    "ellipsis": ("left", "..."),
+    "close paren": ("left", ")"),
+    "close parenthesis": ("left", ")"),
+    "close quote": ("left", '"'),
+    "open paren": ("right", "("),
+    "open parenthesis": ("right", "("),
+    "open quote": ("right", '"'),
+    "hyphen": ("join", "-"),
+    "no space": ("join", ""),
+    "dash": ("spaced", "—"),
+    "new line": ("break", "\n"),
+    "newline": ("break", "\n"),
+    "new paragraph": ("break", "\n\n"),
+    "capitalize": ("cap", ""),
+    "all caps": ("upper", ""),
 }
 _INLINE_PATTERN = re.compile(
-    r"[,;]?\s*\b(" + "|".join(re.escape(w) for w in INLINE_PUNCTUATION) + r")\b[.,!?]?",
+    # ASR often wraps a spoken command in its own comma or period; absorb those
+    # so the mark is not doubled. Multi-word commands may come back hyphenated.
+    r"[,;]?\s*\b(?P<command>"
+    + "|".join(
+        r"[\s-]+".join(re.escape(word) for word in phrase.split())
+        for phrase in sorted(INLINE_COMMANDS, key=len, reverse=True)
+    )
+    + r")\b[.,!?;:]?",
     re.IGNORECASE,
 )
 _COMMAND_TRAILING_PUNCTUATION = ".,!?"
@@ -190,26 +225,58 @@ class TranscriptPostprocessor:
                 return command
 
         if self.voice_commands_enabled and self.inline_commands:
-            cleaned = _apply_inline_punctuation(cleaned)
+            cleaned = _apply_inline_commands(cleaned)
         if self._replacement_trie is None:
             return cleaned
         return _apply_replacements(cleaned, self._replacement_trie)
 
 
-def _apply_inline_punctuation(text: str) -> str:
-    """Turn "hello comma world" into "hello, world".
+def _apply_inline_commands(text: str) -> str:
+    """Apply INLINE_COMMANDS inside a sentence: "hello comma new line world".
 
-    Opt-in because it cannot tell "the period of time" from a command. Only the
-    seven punctuation words are touched, and ASR's own punctuation around them
-    is absorbed so the mark is not doubled.
+    Opt-in because it cannot tell "the period of time" from a command.
     """
 
-    def replace(match: re.Match[str]) -> str:
-        return INLINE_PUNCTUATION[match.group(1).lower()]
+    output = ""
+    previous = ""  # kind of the last piece written
+    pending_case = ""  # "cap" or "upper" for the next word
 
-    result = _INLINE_PATTERN.sub(replace, text)
-    # Restore the space that followed the removed word: "hello,world" -> "hello, world".
-    return re.sub(r"([,;:.!?])(?=[A-Za-z0-9])", r"\1 ", result)
+    def add_words(chunk: str) -> None:
+        nonlocal output, previous, pending_case
+        chunk = chunk.strip()
+        if not chunk:
+            return
+        if pending_case:
+            first, separator, rest = chunk.partition(" ")
+            first = first.upper() if pending_case == "upper" else first[:1].upper() + first[1:]
+            chunk = first + separator + rest
+            pending_case = ""
+        if output and not output.endswith("\n") and previous not in {"right", "join"}:
+            output += " "
+        output += chunk
+        previous = "words"
+
+    cursor = 0
+    for match in _INLINE_PATTERN.finditer(text):
+        add_words(text[cursor : match.start()])
+        cursor = match.end()
+        phrase = re.sub(r"[\s-]+", " ", match.group("command").casefold())
+        kind, mark = INLINE_COMMANDS[phrase]
+        if kind in {"cap", "upper"}:
+            pending_case = kind
+            continue
+        if kind == "right":
+            if output and not output.endswith((" ", "\n")) and previous not in {"right", "join"}:
+                output += " "
+            output += mark
+        elif kind == "spaced":
+            output = output.rstrip(" ") + f" {mark} "
+            kind = "join"  # the trailing space is already written
+        else:  # left, join, break
+            output = output.rstrip(" ") + mark
+        previous = kind
+    add_words(text[cursor:])
+    return output.strip(" ")
 
 
 def _normalize_hallucination(text: str) -> str:
