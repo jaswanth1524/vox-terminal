@@ -446,3 +446,77 @@ class EditMenuTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AppProfileEditorTests(unittest.TestCase):
+    def test_parse_and_format_round_trip(self) -> None:
+        from dictate.config import AppProfile
+        from dictate.settings import format_app_profiles, parse_app_profiles
+
+        text = (
+            "com.apple.Terminal: paste=keystroke, space=off\n\n"
+            "com.tinyspeck.slackmacgap: inline=on, space=always\n"
+            "com.apple.TextEdit:"
+        )
+        profiles = parse_app_profiles(text)
+
+        self.assertEqual(
+            profiles,
+            (
+                AppProfile("com.apple.Terminal", paste_mode="keystroke", add_leading_space=False),
+                AppProfile(
+                    "com.tinyspeck.slackmacgap", add_leading_space=True, inline_voice_commands=True
+                ),
+                AppProfile("com.apple.TextEdit"),
+            ),
+        )
+        self.assertEqual(parse_app_profiles(format_app_profiles(profiles)), profiles)
+
+    def test_toml_only_rules_survive_editing_and_go_with_removed_apps(self) -> None:
+        from dictate.config import AppProfile
+        from dictate.settings import parse_app_profiles
+
+        rules = (PhraseRule("get pods", "kubectl get pods"),)
+        existing = (
+            AppProfile("com.apple.Terminal", replacement_rules=rules),
+            AppProfile("com.old.App", replacement_rules=rules),
+        )
+
+        profiles = parse_app_profiles("com.apple.Terminal: space=off", existing)
+
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0].replacement_rules, rules)
+
+    def test_bad_lines_name_the_line(self) -> None:
+        from dictate.settings import parse_app_profiles
+
+        for text, message in (
+            ("no colon here", "line 1: expected"),
+            ("\ncom.x: paste", "line 2: 'paste' needs a value"),
+            ("com.x: paste=fax", "unknown option"),
+            ("com.x: volume=11", "unknown option"),
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
+                parse_app_profiles(text)
+
+    def test_form_without_profiles_keeps_them_and_validation_applies(self) -> None:
+        from dictate.config import AppProfile
+
+        current = AppConfig(
+            app_profiles=(AppProfile("com.apple.Terminal", paste_mode="keystroke"),)
+        )
+        self.assertEqual(config_from_form(current, _form()).app_profiles, current.app_profiles)
+        with self.assertRaisesRegex(ValueError, "more than once"):
+            config_from_form(current, _form(app_profiles="com.x:\ncom.x:"))
+
+    def test_dialog_shows_last_app_and_round_trips_profiles(self) -> None:
+        from dictate.config import AppProfile
+
+        config = AppConfig(
+            app_profiles=(AppProfile("com.apple.Terminal", add_leading_space=False),)
+        )
+        with patch("dictate.settings.input_device_names", return_value=[]):
+            dialog = SettingsDialog(config, last_app="com.apple.Terminal")
+
+        self.assertEqual(str(dialog.app_profiles.string()), "com.apple.Terminal: space=off")
+        self.assertEqual(dialog._read_config(), config)

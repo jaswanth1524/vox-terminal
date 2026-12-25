@@ -12,7 +12,7 @@ import numpy as np
 
 from dictate.config import AppConfig, PhraseRule
 from dictate.history import TranscriptHistory
-from dictate.injector import InjectionError
+from dictate.injector import FrontmostApp, InjectionError
 from dictate.latency import LatencyHistory
 from dictate.recorder import AudioCaptureError, Recording
 from dictate.service import DictateService
@@ -150,7 +150,7 @@ class FakeVadAutoStop:
 class ServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         # Never consult the real frontmost app; spacing and undo tests opt in.
-        patcher = mock.patch("dictate.service.frontmost_pid", return_value=None)
+        patcher = mock.patch("dictate.service.frontmost_app", return_value=None)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -674,7 +674,7 @@ class ServiceTests(unittest.TestCase):
             injector=injector,
             history=history,
         )
-        service._frontmost_pid = lambda: 42
+        service._frontmost_app = lambda: FrontmostApp(42, None)
 
         service._transcribe_and_inject(_recording())
         service._transcribe_and_inject(_recording())
@@ -693,7 +693,7 @@ class ServiceTests(unittest.TestCase):
             transcriber=transcriber,  # type: ignore[arg-type]
             injector=injector,
         )
-        service._frontmost_pid = lambda: 42
+        service._frontmost_app = lambda: FrontmostApp(42, None)
         service._delete_backward = deleted.append
 
         service._transcribe_and_inject(_recording())
@@ -713,7 +713,7 @@ class ServiceTests(unittest.TestCase):
             injector=injector,
         )
         pids = iter([42, 99])
-        service._frontmost_pid = lambda: next(pids)
+        service._frontmost_app = lambda: FrontmostApp(next(pids), None)
         service._delete_backward = deleted.append
         notices: list[str] = []
         service.set_notice_callback(notices.append)
@@ -1406,3 +1406,146 @@ class ServiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AppProfileServiceTests(unittest.TestCase):
+    TERMINAL = "com.apple.Terminal"
+
+    def _service(
+        self, config: AppConfig, transcript: str = "hello"
+    ) -> tuple[DictateService, FakeInjector]:
+        transcriber = FakeTranscriber()
+        transcriber.transcribe = lambda _audio: transcript  # type: ignore[method-assign]
+        injector = FakeInjector()
+        service = DictateService(
+            config,
+            transcriber=transcriber,  # type: ignore[arg-type]
+            injector=injector,
+        )
+        return service, injector
+
+    def test_profile_paste_mode_uses_one_shared_injector_for_that_mode(self) -> None:
+        from dictate.config import AppProfile
+
+        config = AppConfig(
+            sounds=False,
+            app_profiles=(
+                AppProfile(self.TERMINAL, paste_mode="keystroke"),
+                AppProfile("com.googlecode.iterm2", paste_mode="keystroke"),
+            ),
+        )
+        service, clipboard = self._service(config)
+        keystroke = FakeInjector()
+        with mock.patch("dictate.service.build_injector", return_value=keystroke) as build:
+            service._frontmost_app = lambda: FrontmostApp(1, self.TERMINAL)
+            service._transcribe_and_inject(_recording())
+            service._frontmost_app = lambda: FrontmostApp(2, "com.googlecode.iterm2")
+            service._transcribe_and_inject(_recording())
+            service._frontmost_app = lambda: FrontmostApp(3, "com.apple.TextEdit")
+            service._transcribe_and_inject(_recording())
+
+        self.assertEqual(build.call_args.kwargs["paste_mode"], "keystroke")
+        build.assert_called_once()  # shared by both terminal apps
+        self.assertEqual(len(keystroke.injected), 2)
+        self.assertEqual(clipboard.injected, ["hello"])
+
+    def test_profile_rules_override_global_and_inline_is_per_app(self) -> None:
+        from dictate.config import AppProfile
+
+        config = AppConfig(
+            sounds=False,
+            replacement_rules=(PhraseRule("get pods", "GLOBAL"),),
+            app_profiles=(
+                AppProfile(
+                    self.TERMINAL,
+                    inline_voice_commands=True,
+                    replacement_rules=(PhraseRule("get pods", "kubectl get pods"),),
+                ),
+            ),
+        )
+        service, injector = self._service(config, "get pods comma now")
+
+        service._frontmost_app = lambda: FrontmostApp(1, self.TERMINAL)
+        service._transcribe_and_inject(_recording())
+        service._frontmost_app = lambda: FrontmostApp(2, "com.apple.TextEdit")
+        service._transcribe_and_inject(_recording())
+
+        self.assertEqual(injector.injected[0], "kubectl get pods, now")
+        self.assertEqual(injector.injected[1], "GLOBAL comma now")
+
+    def test_leading_space_modes(self) -> None:
+        from dictate.config import AppProfile
+
+        for setting, expected in ((False, "hello"), (True, " hello"), (None, " hello")):
+            config = AppConfig(
+                sounds=False,
+                app_profiles=(AppProfile(self.TERMINAL, add_leading_space=setting),),
+            )
+            service, injector = self._service(config)
+            service._frontmost_app = lambda: FrontmostApp(1, self.TERMINAL)
+            with self.subTest(setting=setting):
+                service._transcribe_and_inject(_recording())  # first: no space
+                service._transcribe_and_inject(_recording())  # consecutive dictation
+                self.assertEqual(injector.injected[1], expected)
+                if setting is True:
+                    self.assertEqual(injector.injected[0], " hello")
+
+    def test_reconfigure_drops_cached_profile_components(self) -> None:
+        from dictate.config import AppProfile
+
+        profile = AppProfile(self.TERMINAL, replacement_rules=(PhraseRule("hello", "one"),))
+        service, injector = self._service(AppConfig(sounds=False, app_profiles=(profile,)))
+        service._frontmost_app = lambda: FrontmostApp(1, self.TERMINAL)
+        service._transcribe_and_inject(_recording())
+
+        changed = AppProfile(self.TERMINAL, replacement_rules=(PhraseRule("hello", "two"),))
+        service.reconfigure(AppConfig(sounds=False, app_profiles=(changed,)))
+        service._last_insertion = None
+        service._transcribe_and_inject(_recording())
+
+        self.assertEqual(injector.injected, ["one", "two"])
+
+    def test_bundle_ids_never_reach_latency_data(self) -> None:
+        from dictate.config import AppProfile
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "latency.json"
+            transcriber = FakeTranscriber()
+            service = DictateService(
+                AppConfig(
+                    sounds=False, app_profiles=(AppProfile(self.TERMINAL, add_leading_space=False),)
+                ),
+                transcriber=transcriber,  # type: ignore[arg-type]
+                injector=FakeInjector(),
+                latency_history=LatencyHistory(storage_path=path),
+            )
+            service._frontmost_app = lambda: FrontmostApp(1, self.TERMINAL)
+            service._transcribe_and_inject(_recording())
+
+            data = path.read_text(encoding="utf-8")
+        self.assertNotIn("Terminal", data)
+        self.assertNotIn("apple", data)
+
+
+class SingleLookupTests(unittest.TestCase):
+    def test_clipboard_injector_gets_the_jobs_app_lookup(self) -> None:
+        from dictate.injector import ClipboardInjector
+
+        injector = mock.Mock(spec=ClipboardInjector)
+        lookups: list[int] = []
+
+        def lookup() -> FrontmostApp:
+            lookups.append(1)
+            return FrontmostApp(7, "com.microsoft.rdc.macos")
+
+        service = DictateService(
+            AppConfig(sounds=False),
+            transcriber=FakeTranscriber(),  # type: ignore[arg-type]
+            injector=injector,
+        )
+        service._frontmost_app = lookup
+
+        service._transcribe_and_inject(_recording())
+
+        self.assertEqual(lookups, [1])  # one lookup for the whole job
+        injector.inject.assert_called_once_with("hello", slow_app=True)

@@ -161,7 +161,7 @@ class ControllerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as temp_dir,
             mock.patch("dictate.service.HotkeyListener"),
-            mock.patch("dictate.service.frontmost_pid", return_value=None),
+            mock.patch("dictate.service.frontmost_app", return_value=None),
         ):
             controller = self._real_service_controller(temp_dir, transcriber, injector)
             self.assertTrue(controller.start())
@@ -181,7 +181,7 @@ class ControllerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as temp_dir,
             mock.patch("dictate.service.HotkeyListener"),
-            mock.patch("dictate.service.frontmost_pid", return_value=None),
+            mock.patch("dictate.service.frontmost_app", return_value=None),
         ):
             controller = self._real_service_controller(temp_dir, FakeTranscriber(), FakeInjector())
             controller.set_notice_callback(notices.append)
@@ -200,7 +200,7 @@ class ControllerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as temp_dir,
             mock.patch("dictate.service.HotkeyListener"),
-            mock.patch("dictate.service.frontmost_pid", return_value=None),
+            mock.patch("dictate.service.frontmost_app", return_value=None),
         ):
             controller = self._real_service_controller(temp_dir, transcriber, FakeInjector())
             self.assertTrue(controller.start())
@@ -219,7 +219,7 @@ class ControllerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as temp_dir,
             mock.patch("dictate.service.HotkeyListener") as listener_class,
-            mock.patch("dictate.service.frontmost_pid", return_value=None),
+            mock.patch("dictate.service.frontmost_app", return_value=None),
         ):
             controller = self._real_service_controller(temp_dir, transcriber, FakeInjector())
             self.assertTrue(controller.start())

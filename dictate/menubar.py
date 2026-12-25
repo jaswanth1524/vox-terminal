@@ -38,6 +38,26 @@ def download_size_text(config: object) -> str:
     return describe_size(size) if size else "a few GB"
 
 
+def previous_app_bundle_id() -> str | None:
+    """Bundle id of the app in front before Settings opens, for app profiles.
+
+    A status-bar menu does not activate Vox Terminal, so the app the user was
+    working in is still frontmost when a menu item runs.
+    """
+
+    try:
+        from AppKit import NSRunningApplication, NSWorkspace
+
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        own = NSRunningApplication.currentApplication().bundleIdentifier()
+    except Exception:  # noqa: BLE001 - PyObjC boundary
+        return None
+    bundle_id = app.bundleIdentifier() if app is not None else None
+    if not bundle_id or bundle_id == own:
+        return None
+    return str(bundle_id)
+
+
 def relaunch_app() -> bool:
     """Reopen the app bundle once this process exits; False outside a bundle."""
 
@@ -365,7 +385,7 @@ class DictateMenuBar(rumps.App):
             # would otherwise delay the menu-bar icon at launch.
             from .settings import SettingsDialog
 
-            updated = SettingsDialog(config).run()
+            updated = SettingsDialog(config, last_app=previous_app_bundle_id()).run()
         except Exception as exc:  # noqa: BLE001 - UI boundary
             rumps.alert(title="Vox Terminal", message=f"Could not open settings: {exc}")
             return

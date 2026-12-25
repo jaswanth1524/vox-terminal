@@ -212,6 +212,26 @@ class SlowPasteAppTests(unittest.TestCase):
 
         self.assertEqual(delays, [0.3, SLOW_PASTE_RESTORE_SECONDS])
 
+    def test_caller_hint_replaces_the_frontmost_app_query(self) -> None:
+        delays: list[float] = []
+        injector = MemoryClipboardInjector()
+        injector.timer_factory = lambda delay, callback: (  # type: ignore[method-assign]
+            delays.append(delay) or FakeTimer(delay, callback)
+        )
+        injector.slow_app_check = mock.Mock(return_value=False)  # type: ignore[method-assign]
+
+        injector.inject("electron app", slow_app=True)
+        injector.inject("native app", slow_app=False)
+
+        injector.slow_app_check.assert_not_called()  # type: ignore[attr-defined]
+        self.assertEqual(delays, [SLOW_PASTE_RESTORE_SECONDS, 0.3])
+
+    def test_frontmost_app_knows_whether_it_is_slow_to_paste(self) -> None:
+        from dictate.injector import FrontmostApp
+
+        self.assertTrue(FrontmostApp(1, "com.microsoft.rdc.macos").slow_to_paste)
+        self.assertFalse(FrontmostApp(1, "com.apple.TextEdit", "/nonexistent.app").slow_to_paste)
+
     def test_detects_electron_bundles_and_remote_desktop_clients(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             electron = Path(temp_dir) / "Code.app"

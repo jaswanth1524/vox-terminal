@@ -330,3 +330,27 @@ class PermissionWalkthroughTests(unittest.TestCase):
         request.assert_called_once()
         self.assertIs(menu._permission_baseline, report)
         menu._permission_timer.start.assert_called_once_with()  # type: ignore[attr-defined]
+
+
+class PreviousAppTests(unittest.TestCase):
+    def _lookup(self, frontmost: str | None, own: str) -> str | None:
+        import AppKit
+
+        from dictate.menubar import previous_app_bundle_id
+
+        workspace = mock.Mock()
+        app = None if frontmost is None else mock.Mock(bundleIdentifier=lambda: frontmost)
+        workspace.sharedWorkspace.return_value.frontmostApplication.return_value = app
+        running = mock.Mock()
+        running.currentApplication.return_value.bundleIdentifier.return_value = own
+        with (
+            mock.patch.object(AppKit, "NSWorkspace", workspace),
+            mock.patch.object(AppKit, "NSRunningApplication", running),
+        ):
+            return previous_app_bundle_id()
+
+    def test_reports_the_app_the_user_came_from_but_never_itself(self) -> None:
+        own = "com.jaswanth.voxterminal"
+        self.assertEqual(self._lookup("com.apple.Terminal", own), "com.apple.Terminal")
+        self.assertIsNone(self._lookup(own, own))
+        self.assertIsNone(self._lookup(None, own))

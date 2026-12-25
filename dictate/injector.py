@@ -200,11 +200,15 @@ class ClipboardInjector:
     _original_clipboard: PasteboardSnapshot | None = field(default=None, init=False)
     _pasteboard: Pasteboard | None = field(default=None, init=False)
 
-    def inject(self, text: str) -> None:
+    def inject(self, text: str, *, slow_app: bool | None = None) -> None:
+        """Paste ``text``; ``slow_app`` skips a second frontmost-app lookup."""
+
         if not text:
             return
         if not self.trust_check():
             raise InjectionError(ACCESSIBILITY_REQUIRED_MESSAGE)
+        if slow_app is None:
+            slow_app = self.slow_app_check()
 
         with self._lock:
             pasteboard = self._get_pasteboard()
@@ -213,19 +217,21 @@ class ClipboardInjector:
                 written_change = pasteboard.write_text(text, transient=self.restore_clipboard)
                 self._paste()
                 if self.restore_clipboard:
-                    self._schedule_restore(original=previous, written_change=written_change)
+                    self._schedule_restore(
+                        original=previous, written_change=written_change, slow_app=slow_app
+                    )
             except Exception as exc:
                 if self.restore_clipboard:
                     self._restore_quietly(pasteboard, previous)
                 raise InjectionError(f"Could not paste transcript: {exc}") from exc
 
-    def press_keys(self, keys: tuple[str, ...]) -> None:
+    def press_keys(self, keys: tuple[str, ...], *, slow_app: bool | None = None) -> None:
         """Press keys after a paste, once the target app has read the clipboard."""
 
         if not keys:
             return
         delay = KEYS_AFTER_PASTE_SECONDS
-        if self.slow_app_check():
+        if slow_app if slow_app is not None else self.slow_app_check():
             delay = SLOW_APP_KEYS_AFTER_PASTE_SECONDS
         time.sleep(delay)
         press_keys(keys, trust_check=self.trust_check)
@@ -243,7 +249,9 @@ class ClipboardInjector:
                 return self._original_clipboard
         return pasteboard.snapshot()
 
-    def _schedule_restore(self, *, original: PasteboardSnapshot, written_change: int) -> None:
+    def _schedule_restore(
+        self, *, original: PasteboardSnapshot, written_change: int, slow_app: bool
+    ) -> None:
         self._original_clipboard = original
 
         def restore() -> None:
@@ -260,7 +268,7 @@ class ClipboardInjector:
                     self._original_clipboard = None
 
         delay = self.restore_delay_seconds
-        if self.slow_app_check():
+        if slow_app:
             delay = max(delay, SLOW_PASTE_RESTORE_SECONDS)
         timer = self.timer_factory(delay, restore)
         timer.daemon = True
@@ -379,6 +387,37 @@ def press_keys(
     for key_down, key_up in events:
         CGEventPost(kCGHIDEventTap, key_down)
         CGEventPost(kCGHIDEventTap, key_up)
+
+
+@dataclass(frozen=True)
+class FrontmostApp:
+    pid: int
+    bundle_id: str | None
+    bundle_path: str | None = None
+
+    @property
+    def slow_to_paste(self) -> bool:
+        return is_slow_paste_app(self.bundle_id, self.bundle_path)
+
+
+def frontmost_app() -> FrontmostApp | None:
+    """The app receiving keystrokes (pid and bundle id), or None when unknown."""
+
+    try:
+        from AppKit import NSWorkspace
+
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+    except Exception:  # noqa: BLE001 - PyObjC boundary
+        return None
+    if app is None:
+        return None
+    bundle_id = app.bundleIdentifier()
+    url = app.bundleURL()
+    return FrontmostApp(
+        int(app.processIdentifier()),
+        str(bundle_id) if bundle_id else None,
+        str(url.path()) if url is not None else None,
+    )
 
 
 def frontmost_pid() -> int | None:

@@ -436,3 +436,72 @@ class KeyActionConfigTests(unittest.TestCase):
         validate_config(AppConfig(voice_macros=(PhraseRule("send", "ok{return}"),)))
         with self.assertRaisesRegex(ValueError, "only at the end"):
             validate_config(AppConfig(voice_macros=(PhraseRule("bad", "a{return}b"),)))
+
+
+class AppProfileConfigTests(unittest.TestCase):
+    TOML = """
+paste_mode = "clipboard"
+replacement_rules = [{ spoken = "cube control", output = "kubectl" }]
+
+[app_profiles."com.apple.Terminal"]
+paste_mode = "keystroke"
+add_leading_space = false
+replacement_rules = [{ spoken = "get pods", output = "kubectl get pods" }]
+
+[app_profiles."com.tinyspeck.slackmacgap"]
+inline_voice_commands = true
+"""
+
+    def _load(self, text: str) -> object:
+        from dictate.config import load_config
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.toml"
+            path.write_text(text, encoding="utf-8")
+            return load_config(path)
+
+    def test_profiles_load_and_round_trip_through_toml(self) -> None:
+        from dictate.config import AppProfile, PhraseRule, as_toml, load_config
+
+        config = self._load(self.TOML)
+        terminal = config.profile_for("com.apple.Terminal")  # type: ignore[attr-defined]
+        self.assertEqual(
+            terminal,
+            AppProfile(
+                "com.apple.Terminal",
+                paste_mode="keystroke",
+                add_leading_space=False,
+                replacement_rules=(PhraseRule("get pods", "kubectl get pods"),),
+            ),
+        )
+        slack = config.profile_for("com.tinyspeck.slackmacgap")  # type: ignore[attr-defined]
+        self.assertTrue(slack.inline_voice_commands)  # type: ignore[union-attr]
+        self.assertIsNone(slack.paste_mode)  # type: ignore[union-attr]
+        self.assertIsNone(config.profile_for("com.other"))  # type: ignore[attr-defined]
+        self.assertIsNone(config.profile_for(None))  # type: ignore[attr-defined]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.toml"
+            path.write_text(as_toml(config), encoding="utf-8")  # type: ignore[arg-type]
+            self.assertEqual(load_config(path), config)
+
+    def test_configs_without_profiles_are_unchanged(self) -> None:
+        from dictate.config import AppConfig, as_toml
+
+        self.assertNotIn("app_profiles", as_toml(AppConfig()))
+        self.assertEqual(self._load('paste_mode = "keystroke"\n').app_profiles, ())  # type: ignore[attr-defined]
+
+    def test_invalid_profiles_are_rejected(self) -> None:
+        cases = {
+            '[app_profiles."com.x"]\npaste_mode = "fax"\n': "paste_mode",
+            '[app_profiles."com.x"]\ncolor = "red"\n': "unknown key",
+            '[app_profiles."com.x"]\nadd_leading_space = 1\n': "true or false",
+            '[app_profiles."bad id"]\npaste_mode = "keystroke"\n': "bundle id",
+            '[app_profiles."com.x"]\nreplacement_rules = [{ spoken = "a", output = "b{return}c" }]\n': (
+                "only at the end"
+            ),
+            "app_profiles = 3\n": "table",
+        }
+        for text, message in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self._load(text)

@@ -243,10 +243,40 @@ extra GPU time while you speak and stops updating after 30 seconds. Releasing
 the hotkey never waits for the preview: if a preview update is mid-step, the
 final pass starts as soon as that step ends.
 
+### App profiles
+
+Profiles change behaviour per app, matched by bundle identifier. In Settings,
+list one app per line; **Last app** shows the bundle id of the app you were in
+when you opened Settings:
+
+```text
+com.apple.Terminal: paste=keystroke, space=off
+com.tinyspeck.slackmacgap: inline=on
+```
+
+| Option | Values | Effect |
+| --- | --- | --- |
+| `paste` | `clipboard`, `keystroke` | paste mode for that app |
+| `space` | `auto` (default), `off`, `always` | leading space between consecutive dictations |
+| `inline` | `on`, `off` | mid-sentence voice commands for that app |
+
+Per-app replacement rules are set in `config.toml` and override global rules
+with the same spoken phrase; Settings keeps them when you save:
+
+```toml
+[app_profiles."com.apple.Terminal"]
+paste_mode = "keystroke"
+add_leading_space = false
+replacement_rules = [{ spoken = "get pods", output = "kubectl get pods" }]
+```
+
+Bundle identifiers stay in `config.toml`; they are never written to
+performance data or logs.
+
 ### Voice commands and replacements
 
-Set `inline_voice_commands = true` (Settings: **Spoken punctuation
-mid-sentence**, off by default) to also use commands inside a sentence:
+Set `inline_voice_commands = true` (Settings: **Inline commands**, off by
+default) to also use commands inside a sentence:
 
 | Say | Result |
 | --- | --- |

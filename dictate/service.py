@@ -15,19 +15,26 @@ from .network import install_runtime_network_policy
 # This must run before importing engine and Hugging Face-adjacent modules.
 install_runtime_network_policy()
 
-from .config import AppConfig, requires_engine_reload, split_key_actions  # noqa: E402
+from .config import (  # noqa: E402
+    AppConfig,
+    AppProfile,
+    requires_engine_reload,
+    split_key_actions,
+)
 from .continuity import Insertion, spaced, undo_count  # noqa: E402
 from .doctor import permission_target_description  # noqa: E402
 from .engines import TranscriptionEngine, build_engine  # noqa: E402
 from .history import TranscriptHistory  # noqa: E402
 from .hotkey import HotkeyCallbacks, HotkeyListener, hotkey_title  # noqa: E402
 from .injector import (  # noqa: E402
+    ClipboardInjector,
+    FrontmostApp,
     InjectionError,
     TextInjector,
     accessibility_trusted,
     build_injector,
     delete_backward,
-    frontmost_pid,
+    frontmost_app,
 )
 from .latency import LatencyHistory, LatencySample  # noqa: E402
 from .postprocess import (  # noqa: E402
@@ -126,7 +133,11 @@ class DictateService:
         self._sounds: dict[str, Any] = {}
         # What the last dictation inserted and where, for spacing and undo.
         self._last_insertion: Insertion | None = None
-        self._frontmost_pid: Callable[[], int | None] = frontmost_pid
+        # One lookup per job gives both the paste target and its app profile.
+        self._frontmost_app: Callable[[], FrontmostApp | None] = frontmost_app
+        # Per-app profile caches, rebuilt lazily and cleared on reconfigure.
+        self._profile_postprocessors: dict[str, TranscriptPostprocessor] = {}
+        self._injectors_by_mode: dict[str, TextInjector] = {}
         self._delete_backward: Callable[[int], None] = delete_backward
         self.last_error: str | None = None
 
@@ -365,12 +376,17 @@ class DictateService:
                     close()
                 self.recorder = self._build_recorder(config)
                 self._open_persistent_microphone()
+            # Profiles, rules, or paste settings may have changed: rebuild lazily.
+            self._profile_postprocessors.clear()
+            self._injectors_by_mode.clear()
         logging.info("Applied settings without reloading the model.")
 
     def undo_last_insertion(self) -> bool:
         """Remove the previous dictation with Backspace when that is provably safe."""
 
-        count, reason = undo_count(self._last_insertion, self._frontmost_pid(), time.monotonic())
+        app = self._frontmost_app()
+        pid = app.pid if app is not None else None
+        count, reason = undo_count(self._last_insertion, pid, time.monotonic())
         if count is None:
             # A safety refusal, not a failure: tell the user without an error state.
             logging.info("Undo refused: %s", reason)
@@ -836,10 +852,13 @@ class DictateService:
         inference_started_ns = time.perf_counter_ns()
         transcript = self.transcriber.transcribe(recording.audio)
         inference_finished_ns = time.perf_counter_ns()
-        if self.postprocessor.undo_requested(transcript):
+        app = self._frontmost_app()
+        profile = self.config.profile_for(app.bundle_id if app is not None else None)
+        postprocessor = self._postprocessor_for(profile)
+        if postprocessor.undo_requested(transcript):
             self.undo_last_insertion()
             return None
-        cleaned = self.postprocessor.process(
+        cleaned = postprocessor.process(
             transcript,
             rms=rms,
             silence_rms_threshold=self.config.silence_rms_threshold,
@@ -853,16 +872,23 @@ class DictateService:
         # Record first so a failed paste never loses the transcript.
         if text:
             self.history.add(text)
-        pid = self._frontmost_pid()
-        inserted = spaced(text, self._last_insertion, pid, time.monotonic()) if text else ""
+        pid = app.pid if app is not None else None
+        inserted = self._spaced_for(profile, text, pid)
+        injector = self._injector_for(profile)
+        # The clipboard injector reuses this job's app lookup instead of its own.
+        hint = (
+            {"slow_app": app.slow_to_paste}
+            if app is not None and isinstance(injector, ClipboardInjector)
+            else {}
+        )
         if inserted:
-            self.injector.inject(inserted)
+            injector.inject(inserted, **hint)
         if keys:
-            press = getattr(self.injector, "press_keys", None)
+            press = getattr(injector, "press_keys", None)
             if press is None:
                 logging.warning("This paste mode cannot press keys; skipped %s.", keys)
             else:
-                press(keys)
+                press(keys, **hint)
         # A pressed Return may already have sent the text: never offer to undo it.
         self._last_insertion = (
             Insertion(inserted, pid, time.monotonic()) if inserted and not keys else None
@@ -892,6 +918,50 @@ class DictateService:
         )
         logging.info("Pasted transcript (%d chars).", len(cleaned))
         return sample
+
+    def _postprocessor_for(self, profile: AppProfile | None) -> TranscriptPostprocessor:
+        if profile is None or (
+            not profile.replacement_rules and profile.inline_voice_commands is None
+        ):
+            return self.postprocessor
+        cached = self._profile_postprocessors.get(profile.bundle_id)
+        if cached is None:
+            inline = profile.inline_voice_commands
+            cached = TranscriptPostprocessor(
+                # Later rules win in the matcher, so the app's rules override.
+                replacement_rules=self.config.replacement_rules + profile.replacement_rules,
+                voice_macros=self.config.voice_macros,
+                voice_commands_enabled=self.config.voice_commands_enabled,
+                inline_commands=self.config.inline_voice_commands if inline is None else inline,
+            )
+            self._profile_postprocessors[profile.bundle_id] = cached
+        return cached
+
+    def _injector_for(self, profile: AppProfile | None) -> TextInjector:
+        mode = profile.paste_mode if profile is not None else None
+        if mode is None or mode == self.config.paste_mode:
+            return self.injector
+        # One injector per mode, shared by every app using it, so two clipboard
+        # injectors never race over restoring the same clipboard.
+        injector = self._injectors_by_mode.get(mode)
+        if injector is None:
+            injector = build_injector(
+                paste_mode=mode,
+                restore_clipboard=self.config.restore_clipboard,
+                restore_delay_seconds=self.config.clipboard_restore_delay_ms / 1000,
+            )
+            self._injectors_by_mode[mode] = injector
+        return injector
+
+    def _spaced_for(self, profile: AppProfile | None, text: str, pid: int | None) -> str:
+        if not text:
+            return ""
+        leading = profile.add_leading_space if profile is not None else None
+        if leading is False:
+            return text
+        if leading is True:
+            return text if text[:1].isspace() else " " + text
+        return spaced(text, self._last_insertion, pid, time.monotonic())
 
     def _settle_status(self) -> None:
         """Return to idle once no recording or queued transcription remains."""
