@@ -11,7 +11,7 @@ classifiers = [
 ]
 dependencies = [
     # dictate/network.py and transcriber.py patch huggingface_hub.constants.
-    "huggingface-hub>=1.22,<2",
+    "huggingface-hub>=1.22,<3",
     "mlx-whisper==0.4.3",
     "numpy",
     "parakeet-mlx==0.5.2",
