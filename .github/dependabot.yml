@@ -11,3 +11,17 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # Build-backend lower bound only; Dependabot fails the job with "No files have changed!".
+      - dependency-name: setuptools
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+    groups:
+      # Each 13.1 framework wheel requires pyobjc-core>=13.1.
+      pyobjc:
+        patterns: ["pyobjc-*"]
+      # Ruff stays separate: its lint changes would block the rest of the group.
+      tooling:
+        patterns: ["coverage", "pip-audit", "pillow", "pyinstaller", "pyright"]
