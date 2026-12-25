@@ -72,6 +72,7 @@ def benchmark_whisper(
     transcribe_start = clock()
     text = transcriber.transcribe(str(audio_path))
     transcribe_seconds = clock() - transcribe_start
+    transcriber.close()  # free Whisper before Parakeet loads
     return BenchmarkResult(
         engine="whisper",
         model=model,

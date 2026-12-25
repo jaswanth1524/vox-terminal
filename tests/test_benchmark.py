@@ -40,6 +40,9 @@ class FakeWhisperTranscriber:
             raise AssertionError("transcribe called before load")
         return f"whisper:{Path(audio_path).name}"
 
+    def close(self) -> None:
+        self.loaded = False
+
 
 class FakeParakeetModel:
     def transcribe(self, audio_path: str) -> object:
