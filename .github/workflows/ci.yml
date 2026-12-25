@@ -1,9 +1,12 @@
 name: CI
 
 on:
+  # If CI ever becomes a required check, drop paths-ignore: skipped workflows stay pending.
   pull_request:
+    paths-ignore: ["**/*.md"]
   push:
     branches: [main]
+    paths-ignore: ["**/*.md"]
   workflow_dispatch:
 
 permissions:
@@ -14,8 +17,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  merged-tree:
+    # A merge that adds nothing to a PR head with green CI has already been tested.
+    name: Look for an earlier run of this tree
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      verified: ${{ steps.lookup.outputs.verified }}
+    steps:
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          verified=false
+          tree=$(gh api "$api/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          head=$(gh api "$api/git/commits/$GITHUB_SHA" --jq '.parents[1].sha // empty')
+          if [ -n "$head" ] &&
+            [ "$(gh api "$api/git/commits/$head" --jq .tree.sha)" = "$tree" ] &&
+            [ "$(gh api "$api/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head&status=success" --jq .total_count)" -gt 0 ]; then
+            verified=true
+          fi
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+
   verify:
     name: Source and bundle gates
+    needs: merged-tree
+    # Fails safe: anything but an explicit match, including a failed lookup, runs the gates.
+    if: ${{ !cancelled() && needs.merged-tree.outputs.verified != 'true' }}
     # MLX and PyObjC wheels are macOS arm64 only, so even source checks need it.
     runs-on: macos-15
     timeout-minutes: 45
