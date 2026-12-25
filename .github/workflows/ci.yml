@@ -14,11 +14,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  source:
-    name: Source gates
+  verify:
+    name: Source and bundle gates
     # MLX and PyObjC wheels are macOS arm64 only, so even source checks need it.
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 45
 
     steps:
       - name: Check out repository
@@ -28,7 +28,8 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.8.11"
-          enable-cache: true
+          # In sampled runs a restore cost as much as a cold sync, and each save added 6-10 s.
+          enable-cache: false
 
       - name: Synchronize locked environment
         run: make setup
@@ -43,25 +44,6 @@ jobs:
         # Shared runners are several times slower and noisier than a local Mac;
         # this budget still catches order-of-magnitude matcher blowups.
         run: make crash-check POSTPROCESS_BUDGET_MS=10
-
-  bundle:
-    name: Verify macOS arm64 bundle
-    needs: source
-    runs-on: macos-15
-    timeout-minutes: 45
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.8.11"
-          enable-cache: true
-
-      - name: Synchronize locked environment
-        run: make setup
 
       - name: Build and verify the app bundle
         run: make app release-check
