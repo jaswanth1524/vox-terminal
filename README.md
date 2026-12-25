@@ -66,8 +66,7 @@ git clone https://github.com/jaswanth1524/vox-terminal.git
 cd vox-terminal
 brew install librsvg
 make setup
-make verify
-make install
+make verify install
 ```
 
 If setup reports an audio-backend error, run `brew install portaudio` and retry.

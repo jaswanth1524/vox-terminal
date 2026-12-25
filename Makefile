@@ -46,6 +46,8 @@ icon:
 
 app: icon
 	uv run --frozen --group build pyinstaller --clean --noconfirm VoxTerminal.spec
+	# PyInstaller's intermediate copy of the bundle; only the .app is used.
+	rm -rf "dist/Vox Terminal"
 	sh scripts/sign_app.sh
 
 install: app
