@@ -57,14 +57,13 @@ open -R "$HOME/Applications/Vox Terminal.app"
 
 ### Option 2: Build from source
 
-Building requires Python 3.11+, [`uv`](https://docs.astral.sh/uv/) 0.8.11+,
-and `librsvg` for the app icon. PortAudio is only needed if `sounddevice` cannot
+Building requires Python 3.11+ and [`uv`](https://docs.astral.sh/uv/) 0.8.11+.
+PortAudio is only needed if `sounddevice` cannot
 open an input device.
 
 ```sh
 git clone https://github.com/jaswanth1524/vox-terminal.git
 cd vox-terminal
-brew install librsvg
 make setup
 make verify
 make install
