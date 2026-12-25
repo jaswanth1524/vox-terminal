@@ -49,6 +49,8 @@ def benchmark_engine(
         reference = _words(case.text)
         edits += _edit_distance(reference, _words(hypothesis))
         reference_words += len(reference)
+    # Release this engine first, so comparing two never holds both in memory.
+    engine.close()
     return EngineBenchmark(
         engine=engine.name,
         samples_ms=tuple(samples),
