@@ -2,7 +2,7 @@ PERFORMANCE_ITERATIONS ?= 100
 # Local p95 budget; CI overrides it for slower shared runners.
 POSTPROCESS_BUDGET_MS ?= 2.0
 
-.PHONY: setup lint typecheck test coverage audit check crash-check benchmark performance icon app install release-check verify release clean
+.PHONY: setup lint typecheck test coverage audit check crash-check benchmark performance icon icon-master app install release-check verify release clean
 
 setup:
 	sh scripts/bootstrap.sh
@@ -43,6 +43,11 @@ performance:
 
 icon:
 	sh scripts/build_icon.sh
+
+# Maintainer-only: rerun after editing the SVG (brew install librsvg).
+icon-master:
+	rsvg-convert -w 1024 -h 1024 assets/app-icon.svg -o assets/app-icon-1024.png
+	shasum -a 256 assets/app-icon.svg | cut -d' ' -f1 > assets/app-icon-1024.svg.sha256
 
 app: icon
 	uv run --frozen --group build pyinstaller --clean --noconfirm VoxTerminal.spec
