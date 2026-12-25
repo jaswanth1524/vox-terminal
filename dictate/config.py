@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import time
 import tomllib
@@ -18,6 +19,28 @@ CONFIG_PATH = DEFAULT_PATHS.config
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 DEFAULT_PARAKEET_BEAM_SIZE = 2
+DEFAULT_SILENCE_RMS_THRESHOLD = 0.002
+
+# Keys a rule output may press after its text, written as {return}, {enter}
+# (an alias of return), or {tab}. Only at the end: pressing a key between two
+# pastes would race apps that read the clipboard late.
+_KEY_TOKEN = re.compile(r"\{(return|enter|tab)\}", re.IGNORECASE)
+_TRAILING_KEYS = re.compile(r"(?:\{(?:return|enter|tab)\})+\s*\Z", re.IGNORECASE)
+
+
+def split_key_actions(output: str) -> tuple[str, tuple[str, ...]]:
+    """Split trailing key tokens off ``output``: "Hi{return}" -> ("Hi", ("return",))."""
+
+    match = _TRAILING_KEYS.search(output)
+    if match is None:
+        return output, ()
+    keys = tuple(
+        "return" if key.casefold() == "enter" else key.casefold()
+        for key in _KEY_TOKEN.findall(match.group())
+    )
+    return output[: match.start()], keys
+
+
 # Mirrors dictate.hotkey.HOTKEYS without importing pynput into config loading.
 SUPPORTED_HOTKEYS = (
     "right_option",
@@ -39,6 +62,26 @@ MAX_NORMALIZED_SPOKEN_PHRASE_LENGTH = 128
 class PhraseRule:
     spoken: str
     output: str
+
+
+MAX_APP_PROFILES = 50
+APP_PROFILE_KEYS = ("paste_mode", "add_leading_space", "inline_voice_commands", "replacement_rules")
+
+
+@dataclass(frozen=True)
+class AppProfile:
+    """Overrides for one app, matched by its bundle identifier.
+
+    None keeps the global setting. ``add_leading_space`` None keeps the automatic
+    spacing between consecutive dictations; False never adds a space, True
+    always does. Replacement rules are merged over the global ones.
+    """
+
+    bundle_id: str
+    paste_mode: str | None = None
+    add_leading_space: bool | None = None
+    inline_voice_commands: bool | None = None
+    replacement_rules: tuple[PhraseRule, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -65,7 +108,7 @@ class AppConfig:
     clipboard_restore_delay_ms: int = 300
     min_recording_ms: int = 300
     max_recording_seconds: int = 120
-    silence_rms_threshold: float = 0.002
+    silence_rms_threshold: float = DEFAULT_SILENCE_RMS_THRESHOLD
     initial_prompt: str | None = None
     custom_vocabulary: tuple[str, ...] = ()
     voice_commands_enabled: bool = True
@@ -78,6 +121,12 @@ class AppConfig:
     vad_silence_seconds: float = 1.0
     vad_min_speech_seconds: float = 0.25
     vad_poll_seconds: float = 0.25
+    app_profiles: tuple[AppProfile, ...] = ()
+
+    def profile_for(self, bundle_id: str | None) -> AppProfile | None:
+        if not bundle_id:
+            return None
+        return next((p for p in self.app_profiles if p.bundle_id == bundle_id), None)
 
     @property
     def whisper_initial_prompt(self) -> str | None:
@@ -124,6 +173,65 @@ def _phrase_rules_from_toml(value: Any, key: str, path: Path) -> Any:
     return tuple(rules)
 
 
+def _app_profiles_from_toml(value: Any, path: Path) -> Any:
+    if not isinstance(value, dict):
+        raise ValueError(f'{path}: app_profiles must be a table of [app_profiles."<bundle id>"]')
+    profiles: list[AppProfile] = []
+    for bundle_id, table in value.items():
+        if not isinstance(table, dict):
+            raise ValueError(f"{path}: app_profiles.{bundle_id} must be a table")
+        unknown = sorted(set(table) - set(APP_PROFILE_KEYS))
+        if unknown:
+            raise ValueError(
+                f"{path}: app_profiles.{bundle_id} has unknown key(s): {', '.join(unknown)}"
+            )
+        rules = table.get("replacement_rules", ())
+        if rules != ():
+            rules = _phrase_rules_from_toml(
+                rules, f"app_profiles.{bundle_id}.replacement_rules", path
+            )
+        profiles.append(
+            AppProfile(
+                bundle_id=bundle_id,
+                paste_mode=table.get("paste_mode"),
+                add_leading_space=table.get("add_leading_space"),
+                inline_voice_commands=table.get("inline_voice_commands"),
+                replacement_rules=rules,
+            )
+        )
+    return tuple(profiles)
+
+
+def _validate_app_profiles(profiles: Any, path: Path) -> None:
+    if not isinstance(profiles, tuple):
+        raise ValueError(f"{path}: app_profiles must be a table")
+    if len(profiles) > MAX_APP_PROFILES:
+        raise ValueError(f"{path}: app_profiles may contain at most {MAX_APP_PROFILES} apps")
+    seen: set[str] = set()
+    for profile in profiles:
+        if not isinstance(profile, AppProfile):
+            raise ValueError(f"{path}: app_profiles entries must be AppProfile")
+        bundle_id = profile.bundle_id
+        if (
+            not isinstance(bundle_id, str)
+            or not bundle_id
+            or any(c.isspace() for c in bundle_id)
+            or len(bundle_id) > 255
+        ):
+            raise ValueError(f"{path}: app profile bundle id {bundle_id!r} is not valid")
+        if bundle_id in seen:
+            raise ValueError(f"{path}: app_profiles lists {bundle_id} more than once")
+        seen.add(bundle_id)
+        where = f"app_profiles.{bundle_id}"
+        if profile.paste_mode not in {None, "clipboard", "keystroke"}:
+            raise ValueError(f"{path}: {where}.paste_mode must be 'clipboard' or 'keystroke'")
+        for name in ("add_leading_space", "inline_voice_commands"):
+            value = getattr(profile, name)
+            if value is not None and not isinstance(value, bool):
+                raise ValueError(f"{path}: {where}.{name} must be true or false")
+        _validate_phrase_rules(profile.replacement_rules, f"{where}.replacement_rules", path)
+
+
 def _normalized_spoken(spoken: str, *, ignore_trailing_punctuation: bool) -> str:
     normalized = unicodedata.normalize("NFD", " ".join(spoken.split()).casefold())
     if ignore_trailing_punctuation:
@@ -153,6 +261,11 @@ def _validate_phrase_rules(
             raise ValueError(f"{path}: {key} item {index} spoken cannot contain '=>' or a newline")
         if not isinstance(rule.output, str) or not rule.output:
             raise ValueError(f"{path}: {key} item {index} output must be a non-empty string")
+        if _KEY_TOKEN.search(split_key_actions(rule.output)[0]):
+            raise ValueError(
+                f"{path}: {key} item {index} output may use {{return}}, {{enter}}, or "
+                "{tab} only at the end"
+            )
 
         normalized = _normalized_spoken(
             rule.spoken,
@@ -179,12 +292,10 @@ ENGINE_FIELDS = frozenset(
         "parakeet_model",
         "parakeet_beam_size",
         "parakeet_quantization_bits",
-        "language",
-        "initial_prompt",
-        "custom_vocabulary",
-        "hotkey",
     }
 )
+# Not engine fields: the hotkey listener is swapped in place, and Whisper reads
+# its language and prompt (initial_prompt + custom_vocabulary) on every call.
 
 
 def requires_engine_reload(old: AppConfig, new: AppConfig) -> bool:
@@ -217,6 +328,8 @@ def load_config(path: Path = CONFIG_PATH, *, strict: bool = True) -> AppConfig:
     for key in ("replacement_rules", "voice_macros"):
         if key in raw:
             raw[key] = _phrase_rules_from_toml(raw[key], key, path)
+    if "app_profiles" in raw:
+        raw["app_profiles"] = _app_profiles_from_toml(raw["app_profiles"], path)
 
     config = AppConfig(**raw)
     validate_config(config, path)
@@ -343,10 +456,20 @@ def validate_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         raise ValueError(f"{path}: vad_min_speech_seconds must be non-negative")
     if config.vad_poll_seconds <= 0:
         raise ValueError(f"{path}: vad_poll_seconds must be positive")
+    _validate_app_profiles(config.app_profiles, path)
 
 
 # Fields rendered as TOML arrays after the scalar settings.
-_LIST_FIELDS = ("custom_vocabulary", "replacement_rules", "voice_macros")
+_LIST_FIELDS = ("custom_vocabulary", "replacement_rules", "voice_macros", "app_profiles")
+
+
+def _toml_rules(rules: tuple[PhraseRule, ...]) -> str:
+    return ", ".join(
+        "{ spoken = "
+        f"{json.dumps(rule.spoken, ensure_ascii=False)}, output = "
+        f"{json.dumps(rule.output, ensure_ascii=False)} }}"
+        for rule in rules
+    )
 
 
 def as_toml(config: AppConfig | None = None) -> str:
@@ -377,13 +500,18 @@ def as_toml(config: AppConfig | None = None) -> str:
         ("voice_macros", config.voice_macros),
     ):
         if rules:
-            rendered_rules = ", ".join(
-                "{ spoken = "
-                f"{json.dumps(rule.spoken, ensure_ascii=False)}, output = "
-                f"{json.dumps(rule.output, ensure_ascii=False)} }}"
-                for rule in rules
-            )
-            lines.append(f"{key} = [{rendered_rules}]")
+            lines.append(f"{key} = [{_toml_rules(rules)}]")
+    # Tables must follow every top-level key.
+    for profile in config.app_profiles:
+        lines.extend(["", f"[app_profiles.{json.dumps(profile.bundle_id, ensure_ascii=False)}]"])
+        if profile.paste_mode is not None:
+            lines.append(f"paste_mode = {json.dumps(profile.paste_mode)}")
+        for name in ("add_leading_space", "inline_voice_commands"):
+            value = getattr(profile, name)
+            if value is not None:
+                lines.append(f"{name} = {'true' if value else 'false'}")
+        if profile.replacement_rules:
+            lines.append(f"replacement_rules = [{_toml_rules(profile.replacement_rules)}]")
     return "\n".join(lines) + "\n"
 
 

@@ -247,3 +247,37 @@ class InlinePunctuationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InlineCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.processor = TranscriptPostprocessor(inline_commands=True)
+
+    def test_layout_brackets_and_quotes(self) -> None:
+        cases = {
+            "Hello comma world new line next": "Hello, world\nnext",
+            "Note colon buy milk new paragraph Done period": "Note: buy milk\n\nDone.",
+            "I said open quote hi close quote and left": 'I said "hi" and left',
+            "call me open paren maybe close paren": "call me (maybe)",
+            "Hello. New line. Next.": "Hello.\nNext.",
+            "wait ellipsis okay": "wait... okay",
+            "Hello new-line world": "Hello\nworld",
+        }
+        for spoken, expected in cases.items():
+            with self.subTest(spoken=spoken):
+                self.assertEqual(self.processor.process(spoken), expected)
+
+    def test_joining_and_case_commands(self) -> None:
+        self.assertEqual(self.processor.process("e hyphen mail"), "e-mail")
+        self.assertEqual(self.processor.process("foo no space bar"), "foobar")
+        self.assertEqual(self.processor.process("this dash that"), "this — that")
+        self.assertEqual(self.processor.process("all caps nasa launched"), "NASA launched")
+        self.assertEqual(self.processor.process("say capitalize vox now"), "say Vox now")
+
+    def test_words_containing_commands_are_untouched(self) -> None:
+        self.assertEqual(self.processor.process("commas and periods"), "commas and periods")
+
+    def test_new_whole_utterance_commands(self) -> None:
+        processor = TranscriptPostprocessor()
+        self.assertEqual(processor.process("Open paren."), "(")
+        self.assertEqual(processor.process("Dash"), "—")

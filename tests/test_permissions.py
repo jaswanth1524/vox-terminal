@@ -115,3 +115,25 @@ class PermissionRequestTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewlyGrantedTests(unittest.TestCase):
+    def test_only_missing_permissions_that_became_granted_count(self) -> None:
+        from dictate.permissions import Permission, PermissionReport, PermissionState, newly_granted
+
+        before = PermissionReport(
+            {
+                Permission.MICROPHONE: PermissionState.NOT_DETERMINED,
+                Permission.ACCESSIBILITY: PermissionState.DENIED,
+                Permission.INPUT_MONITORING: PermissionState.GRANTED,
+            }
+        )
+        after = PermissionReport(
+            {
+                Permission.MICROPHONE: PermissionState.GRANTED,
+                Permission.ACCESSIBILITY: PermissionState.UNKNOWN,
+                Permission.INPUT_MONITORING: PermissionState.GRANTED,
+            }
+        )
+
+        self.assertEqual(newly_granted(before, after), (Permission.MICROPHONE,))

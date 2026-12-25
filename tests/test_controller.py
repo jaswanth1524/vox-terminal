@@ -161,7 +161,7 @@ class ControllerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as temp_dir,
             mock.patch("dictate.service.HotkeyListener"),
-            mock.patch("dictate.service.frontmost_pid", return_value=None),
+            mock.patch("dictate.service.frontmost_app", return_value=None),
         ):
             controller = self._real_service_controller(temp_dir, transcriber, injector)
             self.assertTrue(controller.start())
@@ -176,21 +176,63 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(injector.injected, ["hello"])
             controller.stop()
 
+    def test_notices_reach_the_ui_across_service_restarts(self) -> None:
+        notices: list[str] = []
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch("dictate.service.HotkeyListener"),
+            mock.patch("dictate.service.frontmost_app", return_value=None),
+        ):
+            controller = self._real_service_controller(temp_dir, FakeTranscriber(), FakeInjector())
+            controller.set_notice_callback(notices.append)
+            self.assertTrue(controller.start())
+            controller._service._notice("first")  # type: ignore[union-attr]
+            self.assertTrue(
+                controller.apply_config(replace(controller.config, parakeet_beam_size=1))
+            )
+            controller._service._notice("after restart")  # type: ignore[union-attr]
+            controller.stop()
+
+        self.assertEqual(notices, ["first", "after restart"])
+
     def test_engine_change_restarts_service(self) -> None:
         transcriber = FakeTranscriber()
         with (
             tempfile.TemporaryDirectory() as temp_dir,
             mock.patch("dictate.service.HotkeyListener"),
-            mock.patch("dictate.service.frontmost_pid", return_value=None),
+            mock.patch("dictate.service.frontmost_app", return_value=None),
         ):
             controller = self._real_service_controller(temp_dir, transcriber, FakeInjector())
             self.assertTrue(controller.start())
             first = controller._service
 
-            self.assertTrue(controller.apply_config(replace(controller.config, language="fr")))
+            self.assertTrue(
+                controller.apply_config(replace(controller.config, parakeet_beam_size=1))
+            )
 
             self.assertIsNot(controller._service, first)
             self.assertEqual(transcriber.loads, 2)
+            controller.stop()
+
+    def test_hotkey_and_language_changes_apply_without_a_model_reload(self) -> None:
+        transcriber = FakeTranscriber()
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch("dictate.service.HotkeyListener") as listener_class,
+            mock.patch("dictate.service.frontmost_app", return_value=None),
+        ):
+            controller = self._real_service_controller(temp_dir, transcriber, FakeInjector())
+            self.assertTrue(controller.start())
+            first = controller._service
+            old_listener = listener_class.return_value
+
+            changed = replace(controller.config, hotkey="f13", language="fr")
+            self.assertTrue(controller.apply_config(changed))
+
+            self.assertIs(controller._service, first)
+            self.assertEqual(transcriber.loads, 1)
+            self.assertEqual(listener_class.call_args.kwargs["hotkey"], "f13")
+            old_listener.stop.assert_called()
             controller.stop()
 
     def test_history_survives_restart_and_follows_size_setting(self) -> None:

@@ -205,3 +205,152 @@ class MenuHelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OnboardingTests(unittest.TestCase):
+    def test_download_size_comes_from_the_downloader_table(self) -> None:
+        from dictate.config import AppConfig
+        from dictate.menubar import download_size_text
+
+        self.assertEqual(download_size_text(AppConfig(engine="parakeet")), "about 2.5 GB")
+        self.assertEqual(download_size_text(AppConfig(engine="whisper")), "about 1.6 GB")
+        self.assertEqual(download_size_text(SimpleNamespace(selected_model="x/y")), "a few GB")
+
+    def test_relaunch_waits_for_this_process_then_opens_the_bundle(self) -> None:
+        import Foundation
+
+        from dictate.menubar import relaunch_app
+
+        bundle = mock.Mock()
+        bundle.mainBundle.return_value.bundlePath.return_value = "/Applications/Vox Terminal.app"
+        with (
+            mock.patch.object(Foundation, "NSBundle", bundle),
+            mock.patch("dictate.menubar.subprocess.Popen") as popen,
+        ):
+            self.assertTrue(relaunch_app())
+
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[:2], ["/bin/sh", "-c"])
+        self.assertIn("kill -0", argv[2])
+        self.assertEqual(argv[-1], "/Applications/Vox Terminal.app")
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+    def test_relaunch_outside_a_bundle_does_nothing(self) -> None:
+        import Foundation
+
+        from dictate.menubar import relaunch_app
+
+        bundle = mock.Mock()
+        bundle.mainBundle.return_value.bundlePath.return_value = "/usr/local/bin"
+        with (
+            mock.patch.object(Foundation, "NSBundle", bundle),
+            mock.patch("dictate.menubar.subprocess.Popen") as popen,
+        ):
+            self.assertFalse(relaunch_app())
+        popen.assert_not_called()
+
+
+class PermissionWalkthroughTests(unittest.TestCase):
+    def _menu(self, baseline: object) -> DictateMenuBar:
+        menu = DictateMenuBar.__new__(DictateMenuBar)
+        menu._permission_timer = mock.Mock()
+        menu._permission_baseline = baseline  # type: ignore[assignment]
+        menu._permission_watch_until = time.monotonic() + 60
+        menu.quit_item = mock.Mock()
+        menu._quit = mock.Mock()  # type: ignore[method-assign]
+        return menu
+
+    @staticmethod
+    def _report(**states: str) -> object:
+        from dictate.permissions import Permission, PermissionReport, PermissionState
+
+        names = {
+            "mic": Permission.MICROPHONE,
+            "ax": Permission.ACCESSIBILITY,
+            "im": Permission.INPUT_MONITORING,
+        }
+        return PermissionReport({names[k]: PermissionState(v) for k, v in states.items()})
+
+    def test_newly_granted_event_tap_permission_offers_relaunch(self) -> None:
+        before = self._report(mic="granted", ax="denied", im="denied")
+        after = self._report(mic="granted", ax="granted", im="denied")
+        menu = self._menu(before)
+
+        with (
+            mock.patch("dictate.menubar.check_all", return_value=after),
+            mock.patch("dictate.menubar.rumps.alert", return_value=1) as alert,
+            mock.patch("dictate.menubar.relaunch_app", return_value=True) as relaunch,
+        ):
+            menu._check_permission_progress(None)
+
+        self.assertIn("Accessibility is now allowed", alert.call_args.kwargs["message"])
+        self.assertIn("checked again after it restarts", alert.call_args.kwargs["message"])
+        relaunch.assert_called_once_with()
+        menu._quit.assert_called_once_with(menu.quit_item)  # type: ignore[attr-defined]
+        menu._permission_timer.stop.assert_called()  # type: ignore[attr-defined]
+
+    def test_microphone_grant_moves_on_to_the_next_permission(self) -> None:
+        before = self._report(mic="not determined", ax="denied", im="granted")
+        after = self._report(mic="granted", ax="denied", im="granted")
+        menu = self._menu(before)
+        menu._show_permissions_report = mock.Mock()  # type: ignore[method-assign]
+
+        with mock.patch("dictate.menubar.check_all", return_value=after):
+            menu._check_permission_progress(None)
+
+        menu._show_permissions_report.assert_called_once()  # type: ignore[attr-defined]
+        self.assertIs(menu._show_permissions_report.call_args.args[0], after)  # type: ignore[attr-defined]
+        self.assertIsNone(menu._permission_baseline)
+
+    def test_watch_stops_quietly_after_the_deadline(self) -> None:
+        report = self._report(mic="granted", ax="denied", im="granted")
+        menu = self._menu(report)
+        menu._permission_watch_until = time.monotonic() - 1
+
+        with (
+            mock.patch("dictate.menubar.check_all", return_value=report),
+            mock.patch("dictate.menubar.rumps.alert") as alert,
+        ):
+            menu._check_permission_progress(None)
+
+        alert.assert_not_called()
+        menu._permission_timer.stop.assert_called_once_with()  # type: ignore[attr-defined]
+
+    def test_grant_click_requests_and_starts_watching(self) -> None:
+        report = self._report(mic="granted", ax="denied", im="denied")
+        menu = self._menu(None)
+
+        with (
+            mock.patch("dictate.menubar.rumps.alert", return_value=1) as alert,
+            mock.patch("dictate.menubar.request") as request,
+        ):
+            menu._show_permissions_report(report, True)  # type: ignore[arg-type]
+
+        self.assertIn("walk you through the other 1", alert.call_args.kwargs["message"])
+        request.assert_called_once()
+        self.assertIs(menu._permission_baseline, report)
+        menu._permission_timer.start.assert_called_once_with()  # type: ignore[attr-defined]
+
+
+class PreviousAppTests(unittest.TestCase):
+    def _lookup(self, frontmost: str | None, own: str) -> str | None:
+        import AppKit
+
+        from dictate.menubar import previous_app_bundle_id
+
+        workspace = mock.Mock()
+        app = None if frontmost is None else mock.Mock(bundleIdentifier=lambda: frontmost)
+        workspace.sharedWorkspace.return_value.frontmostApplication.return_value = app
+        running = mock.Mock()
+        running.currentApplication.return_value.bundleIdentifier.return_value = own
+        with (
+            mock.patch.object(AppKit, "NSWorkspace", workspace),
+            mock.patch.object(AppKit, "NSRunningApplication", running),
+        ):
+            return previous_app_bundle_id()
+
+    def test_reports_the_app_the_user_came_from_but_never_itself(self) -> None:
+        own = "com.jaswanth.voxterminal"
+        self.assertEqual(self._lookup("com.apple.Terminal", own), "com.apple.Terminal")
+        self.assertIsNone(self._lookup(own, own))
+        self.assertIsNone(self._lookup(None, own))

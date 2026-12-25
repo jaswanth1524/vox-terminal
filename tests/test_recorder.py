@@ -36,6 +36,26 @@ class RecorderTests(unittest.TestCase):
             np.arange(7, dtype=np.float32),
         )
 
+    def test_wait_for_audio_wakes_on_recorded_audio_stop_or_interrupt(self) -> None:
+        recorder = Recorder(sample_rate=10, max_seconds=2)
+        self.assertFalse(recorder.wait_for_audio(0.01))  # nothing yet: timeout
+
+        recorder._recording = True
+        recorder._callback(np.ones((4, 1), dtype=np.float32), 4, None, sd.CallbackFlags())
+        self.assertTrue(recorder.wait_for_audio(0.01))
+        self.assertFalse(recorder.wait_for_audio(0.01))  # consumed
+
+        recorder.interrupt_wait()
+        self.assertTrue(recorder.wait_for_audio(0.01))
+
+        recorder.stop()
+        self.assertTrue(recorder.wait_for_audio(0.01))
+
+    def test_preroll_audio_does_not_wake_waiters(self) -> None:
+        recorder = Recorder(sample_rate=10, max_seconds=2, preroll_seconds=1)
+        recorder._callback(np.ones((4, 1), dtype=np.float32), 4, None, sd.CallbackFlags())
+        self.assertFalse(recorder.wait_for_audio(0.01))
+
     def test_stop_copies_only_recorded_region_and_resets_read_cursor(self) -> None:
         recorder = Recorder(sample_rate=10, max_seconds=2)
         recorder._recording = True  # as if start() opened the stream

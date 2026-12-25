@@ -23,6 +23,10 @@ class Permission(StrEnum):
     INPUT_MONITORING = "Input Monitoring"
 
 
+# Event taps only pick these up in a freshly launched process.
+RELAUNCH_PERMISSIONS = frozenset({Permission.ACCESSIBILITY, Permission.INPUT_MONITORING})
+
+
 PRIVACY_PANES = {
     Permission.MICROPHONE: (
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
@@ -145,6 +149,16 @@ class PermissionReport:
             lines.append("")
             lines.append(f"Grant the missing permissions to: {target}")
         return "\n".join(lines)
+
+
+def newly_granted(before: PermissionReport, after: PermissionReport) -> tuple[Permission, ...]:
+    """Permissions missing in ``before`` that ``after`` reports as granted."""
+
+    return tuple(
+        permission
+        for permission in before.missing
+        if after.states.get(permission) == PermissionState.GRANTED
+    )
 
 
 def check_all(checks: dict[Permission, Callable[[], PermissionState]] = CHECKS) -> PermissionReport:

@@ -148,7 +148,10 @@ def main() -> int:
 
         service = DictateService(
             config,
-            latency_history=LatencyHistory(storage_path=DEFAULT_PATHS.latency_file),
+            latency_history=LatencyHistory(
+                storage_path=DEFAULT_PATHS.latency_file,
+                background=True,
+            ),
         )
         return service.run_forever()
 

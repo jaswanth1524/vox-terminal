@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -8,6 +9,7 @@ from dictate.config import AppConfig, PhraseRule
 from dictate.settings import (
     ENGINE_TITLES,
     HOTKEY_TITLES,
+    SettingsDialog,
     SettingsForm,
     _SettingsActions,
     config_from_form,
@@ -21,6 +23,7 @@ from dictate.settings import (
     language_title,
     language_titles,
     parse_phrase_rules,
+    save_button_title,
 )
 
 
@@ -275,6 +278,73 @@ class ConfigFromFormTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Replacements, line 1"):
             config_from_form(AppConfig(), _form(replacements="missing delimiter"))
 
+    def test_advanced_numbers_map_onto_config(self) -> None:
+        updated = config_from_form(
+            AppConfig(),
+            _form(
+                vad_silence_seconds=" 1.5 ",
+                vad_min_speech_seconds="0.4",
+                max_recording_seconds="90",
+                clipboard_restore_delay_ms="500",
+            ),
+        )
+
+        self.assertEqual(updated.vad_silence_seconds, 1.5)
+        self.assertEqual(updated.vad_min_speech_seconds, 0.4)
+        self.assertEqual(updated.max_recording_seconds, 90)
+        self.assertEqual(updated.clipboard_restore_delay_ms, 500)
+
+    def test_missing_advanced_numbers_keep_current_values(self) -> None:
+        current = AppConfig(vad_silence_seconds=2.0, max_recording_seconds=60)
+        updated = config_from_form(current, _form())
+
+        self.assertEqual(updated.vad_silence_seconds, 2.0)
+        self.assertEqual(updated.max_recording_seconds, 60)
+
+    def test_non_numeric_and_out_of_range_numbers_are_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Auto-stop silence must be a number"):
+            config_from_form(AppConfig(), _form(vad_silence_seconds="soon"))
+        with self.assertRaisesRegex(ValueError, "Maximum recording must be a whole number"):
+            config_from_form(AppConfig(), _form(max_recording_seconds="1.5"))
+        with self.assertRaisesRegex(ValueError, "clipboard_restore_delay_ms"):
+            config_from_form(AppConfig(), _form(clipboard_restore_delay_ms="10"))
+
+    def test_save_button_says_restart_only_for_an_engine_switch(self) -> None:
+        config = AppConfig(engine="parakeet")
+        self.assertEqual(save_button_title(config, "parakeet"), "Save")
+        self.assertEqual(save_button_title(config, "whisper"), "Save & Restart")
+
+
+class SettingsDialogTests(unittest.TestCase):
+    def _dialog(self, config: AppConfig) -> SettingsDialog:
+        with patch("dictate.settings.input_device_names", return_value=["USB Mic"]):
+            return SettingsDialog(config)
+
+    def test_engine_choice_drives_preview_and_save_label(self) -> None:
+        dialog = self._dialog(AppConfig(engine="parakeet", live_preview=True))
+        self.assertTrue(dialog.live_preview.isEnabled())
+        self.assertEqual(str(dialog.save.title()), "Save")
+
+        dialog.engine.selectItemWithTitle_(ENGINE_TITLES["whisper"])
+        dialog._sync_engine_controls()
+
+        self.assertFalse(dialog.live_preview.isEnabled())
+        self.assertTrue(dialog.language.isEnabled())
+        self.assertEqual(str(dialog.save.title()), "Save & Restart")
+
+    def test_dialog_round_trips_advanced_fields(self) -> None:
+        config = AppConfig(vad_silence_seconds=1.25, clipboard_restore_delay_ms=400)
+        dialog = self._dialog(config)
+        self.assertEqual(str(dialog.vad_silence_seconds.stringValue()), "1.25")
+
+        dialog.max_recording_seconds.setStringValue_("45")
+        updated = dialog._read_config()
+
+        self.assertEqual(updated.max_recording_seconds, 45)
+        self.assertEqual(updated.vad_silence_seconds, 1.25)
+        self.assertEqual(updated.clipboard_restore_delay_ms, 400)
+        self.assertEqual(updated, replace(config, max_recording_seconds=45))
+
 
 class InputDeviceChoiceTests(unittest.TestCase):
     def test_default_and_connected_devices_round_trip(self) -> None:
@@ -376,3 +446,77 @@ class EditMenuTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AppProfileEditorTests(unittest.TestCase):
+    def test_parse_and_format_round_trip(self) -> None:
+        from dictate.config import AppProfile
+        from dictate.settings import format_app_profiles, parse_app_profiles
+
+        text = (
+            "com.apple.Terminal: paste=keystroke, space=off\n\n"
+            "com.tinyspeck.slackmacgap: inline=on, space=always\n"
+            "com.apple.TextEdit:"
+        )
+        profiles = parse_app_profiles(text)
+
+        self.assertEqual(
+            profiles,
+            (
+                AppProfile("com.apple.Terminal", paste_mode="keystroke", add_leading_space=False),
+                AppProfile(
+                    "com.tinyspeck.slackmacgap", add_leading_space=True, inline_voice_commands=True
+                ),
+                AppProfile("com.apple.TextEdit"),
+            ),
+        )
+        self.assertEqual(parse_app_profiles(format_app_profiles(profiles)), profiles)
+
+    def test_toml_only_rules_survive_editing_and_go_with_removed_apps(self) -> None:
+        from dictate.config import AppProfile
+        from dictate.settings import parse_app_profiles
+
+        rules = (PhraseRule("get pods", "kubectl get pods"),)
+        existing = (
+            AppProfile("com.apple.Terminal", replacement_rules=rules),
+            AppProfile("com.old.App", replacement_rules=rules),
+        )
+
+        profiles = parse_app_profiles("com.apple.Terminal: space=off", existing)
+
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0].replacement_rules, rules)
+
+    def test_bad_lines_name_the_line(self) -> None:
+        from dictate.settings import parse_app_profiles
+
+        for text, message in (
+            ("no colon here", "line 1: expected"),
+            ("\ncom.x: paste", "line 2: 'paste' needs a value"),
+            ("com.x: paste=fax", "unknown option"),
+            ("com.x: volume=11", "unknown option"),
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
+                parse_app_profiles(text)
+
+    def test_form_without_profiles_keeps_them_and_validation_applies(self) -> None:
+        from dictate.config import AppProfile
+
+        current = AppConfig(
+            app_profiles=(AppProfile("com.apple.Terminal", paste_mode="keystroke"),)
+        )
+        self.assertEqual(config_from_form(current, _form()).app_profiles, current.app_profiles)
+        with self.assertRaisesRegex(ValueError, "more than once"):
+            config_from_form(current, _form(app_profiles="com.x:\ncom.x:"))
+
+    def test_dialog_shows_last_app_and_round_trips_profiles(self) -> None:
+        from dictate.config import AppProfile
+
+        config = AppConfig(
+            app_profiles=(AppProfile("com.apple.Terminal", add_leading_space=False),)
+        )
+        with patch("dictate.settings.input_device_names", return_value=[]):
+            dialog = SettingsDialog(config, last_app="com.apple.Terminal")
+
+        self.assertEqual(str(dialog.app_profiles.string()), "com.apple.Terminal: space=off")
+        self.assertEqual(dialog._read_config(), config)

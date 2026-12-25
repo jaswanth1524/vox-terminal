@@ -154,6 +154,9 @@ class Recorder:
         self._device_changed = threading.Event()
         self._watch_stop: threading.Event | None = None
         self._lock = threading.Lock()
+        # Set whenever recorded audio arrives (and on stop), so consumers such
+        # as VAD auto-stop react to each block instead of polling on a timer.
+        self._audio_arrived = threading.Event()
         self._stream: Any | None = None
         self._recording = False
         self._started_at = 0.0
@@ -221,6 +224,7 @@ class Recorder:
         with self._lock:
             self._recording = False
             started_at = self._started_at
+            self._audio_arrived.set()  # wake waiters so they notice the stop
             stream = None
             if not self.persistent:
                 stream, self._stream = self._stream, None
@@ -346,6 +350,18 @@ class Recorder:
             audio = self._buffer[min(offset, end) : end].copy()
         return audio, end
 
+    def wait_for_audio(self, timeout: float) -> bool:
+        """Block until new recorded audio (or a stop) arrives; False on timeout."""
+
+        arrived = self._audio_arrived.wait(timeout)
+        self._audio_arrived.clear()
+        return arrived
+
+    def interrupt_wait(self) -> None:
+        """Wake any wait_for_audio() caller without new audio."""
+
+        self._audio_arrived.set()
+
     def read_new_audio(self) -> np.ndarray:
         """Return only samples captured since the previous read.
 
@@ -388,6 +404,7 @@ class Recorder:
             write_end = self._sample_count + write_count
             self._buffer[self._sample_count : write_end] = chunk[:write_count]
             self._sample_count = write_end
+            self._audio_arrived.set()
             if write_count < chunk.size and not self.persistent:
                 raise sd.CallbackStop
 

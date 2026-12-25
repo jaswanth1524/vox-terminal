@@ -52,7 +52,10 @@ def _default_service_factory(config: AppConfig, history: TranscriptHistory) -> S
     return DictateService(
         config,
         history=history,
-        latency_history=LatencyHistory(storage_path=DEFAULT_PATHS.latency_file),
+        latency_history=LatencyHistory(
+            storage_path=DEFAULT_PATHS.latency_file,
+            background=True,
+        ),
     )
 
 
@@ -89,6 +92,7 @@ class AppController:
         self._status = ServiceStatus.STOPPED
         self._status_callback: StatusCallback | None = None
         self._preview_callback: Callable[[str | None], None] | None = None
+        self._notice_callback: Callable[[str], None] | None = None
         self._lifecycle_lock = threading.Lock()
         self._download_lock = threading.Lock()
         self._active_download: ModelManager | None = None
@@ -210,6 +214,12 @@ class AppController:
         if set_preview is not None:
             set_preview(callback)
 
+    def set_notice_callback(self, callback: Callable[[str], None] | None) -> None:
+        self._notice_callback = callback
+        set_notice = getattr(self._service, "set_notice_callback", None)
+        if set_notice is not None:
+            set_notice(callback)
+
     def input_level(self) -> float:
         level = getattr(self._service, "input_level", None)
         return float(level()) if level is not None else 0.0
@@ -290,6 +300,9 @@ class AppController:
             set_preview = getattr(service, "set_preview_callback", None)
             if set_preview is not None:
                 set_preview(self._preview_callback)
+            set_notice = getattr(service, "set_notice_callback", None)
+            if set_notice is not None:
+                set_notice(self._notice_callback)
             self._service = service
             if service.start():
                 return True

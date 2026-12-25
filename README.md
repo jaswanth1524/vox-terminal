@@ -77,9 +77,12 @@ If setup reports an audio-backend error, run `brew install portaudio` and retry.
 1. Launch `~/Applications/Vox Terminal.app`.
 2. If Gatekeeper blocks an ad-hoc-signed build, control-click the app, choose
    **Open**, and confirm it under **System Settings → Privacy & Security**.
-3. Approve the one-time speech-model download when prompted.
-4. Grant the app the three macOS permissions below.
-5. Quit and reopen Vox Terminal after changing permissions.
+3. Approve the one-time speech-model download when prompted (or choose
+   **Later** and use **Download Speech Model…** from the menu).
+4. Grant the app the three macOS permissions below. After each **Grant…**,
+   Vox Terminal notices the change and walks you to the next missing
+   permission; once Accessibility or Input Monitoring is allowed it offers to
+   relaunch itself, which event taps require.
 
 The model may take several minutes to download. Later launches load only the
 cached local model and do not contact external services.
@@ -122,7 +125,8 @@ common function word ("And", "The", "To", ...) is lowercased when the previous
 dictation did not end a sentence. Say **"delete that"** (or "scratch
 that") on its own, or choose **Undo Last Dictation**, to remove the previous
 dictation; undo only runs in the same app within a minute, and refuses
-multi-line text or emoji, where Backspace counts are unreliable.
+multi-line text or emoji, where Backspace counts are unreliable. A refused
+undo shows a notification explaining why rather than an error.
 
 Menu-bar states:
 
@@ -134,8 +138,8 @@ Menu-bar states:
 The menu also provides Settings, Diagnostics, Logs, transcript History, Clear
 History, Performance Report (which includes lifetime dictation count and minutes of
 audio, numbers only), Reset Performance Data, Start at Login, and Quit.
-History is kept only in memory and is cleared when the app quits or restarts
-after a Settings change. A transcript is added to History before it is pasted,
+History is kept only in memory and is cleared when the app quits; saving
+Settings keeps it. A transcript is added to History before it is pasted,
 so text that could not be pasted is still recoverable there.
 
 Pressing Right Option while an earlier dictation is still transcribing starts a
@@ -173,7 +177,11 @@ Logs are stored under `~/Library/Logs/Vox Terminal/`, with uncaught crashes in
 
 ## Settings and Configuration
 
-Use **Settings…** in the menu bar for common options. Advanced settings live at
+Use **Settings…** in the menu bar for common options, including auto-stop
+silence and minimum speech, the maximum recording length, and the clipboard
+restore delay. Only switching the speech engine reloads the model (the button
+then reads **Save & Restart**); every other change, including the hotkey and
+Whisper language or vocabulary, applies immediately. Advanced settings live at
 `~/.config/dictate/config.toml`:
 
 ```toml
@@ -229,19 +237,62 @@ While recording, the menu-bar icon shows a live input level after 🔴.
 `live_preview = true` (Parakeet only, off by default) shows an approximate
 transcript in a small floating panel while you speak. The pasted text still
 comes from a full pass over the recording, so it is unaffected. The preview uses
-extra GPU time while you speak, stops updating after 30 seconds, and can add up
-to about 0.2 seconds after release when a preview update is still running.
+extra GPU time while you speak and stops updating after 30 seconds. Releasing
+the hotkey never waits for the preview: if a preview update is mid-step, the
+final pass starts as soon as that step ends.
+
+### App profiles
+
+Profiles change behaviour per app, matched by bundle identifier. In Settings,
+list one app per line; **Last app** shows the bundle id of the app you were in
+when you opened Settings:
+
+```text
+com.apple.Terminal: paste=keystroke, space=off
+com.tinyspeck.slackmacgap: inline=on
+```
+
+| Option | Values | Effect |
+| --- | --- | --- |
+| `paste` | `clipboard`, `keystroke` | paste mode for that app |
+| `space` | `auto` (default), `off`, `always` | leading space between consecutive dictations |
+| `inline` | `on`, `off` | mid-sentence voice commands for that app |
+
+Per-app replacement rules are set in `config.toml` and override global rules
+with the same spoken phrase; Settings keeps them when you save:
+
+```toml
+[app_profiles."com.apple.Terminal"]
+paste_mode = "keystroke"
+add_leading_space = false
+replacement_rules = [{ spoken = "get pods", output = "kubectl get pods" }]
+```
+
+Bundle identifiers stay in `config.toml`; they are never written to
+performance data or logs.
 
 ### Voice commands and replacements
 
-Set `inline_voice_commands = true` (off by default) to also turn spoken
-`comma`, `period`, `question mark`, `exclamation mark`, `colon`, and `semicolon`
-into punctuation inside a sentence. It cannot tell "the period of time" from a
+Set `inline_voice_commands = true` (Settings: **Inline commands**, off by
+default) to also use commands inside a sentence:
+
+| Say | Result |
+| --- | --- |
+| `comma`, `period`/`full stop`, `question mark`, `exclamation mark`, `colon`, `semicolon`, `ellipsis` | the mark, attached to the previous word |
+| `new line`, `new paragraph` | a line or paragraph break |
+| `open paren` … `close paren`, `open quote` … `close quote` | `(…)`, `"…"` hugging the words inside |
+| `hyphen`, `no space` | joins the neighbouring words: `e-mail`, `foobar` |
+| `dash` | ` — ` |
+| `capitalize <word>`, `all caps <word>` | `Word`, `WORD` |
+
+So "hello comma new line open paren see you close paren" becomes
+`hello,` / `(see you)` on two lines. It cannot tell "the period of time" from a
 command, which is why it is opt-in.
 
 Voice commands match only a complete utterance, ignoring capitalization and
 trailing sentence punctuation. Built-in commands include `new line`,
-`new paragraph`, `tab`, quote marks, and common punctuation. Say `literal`
+`new paragraph`, `tab`, quote marks, parentheses, `dash`, `hyphen`,
+`ellipsis`, and common punctuation. Say `literal`
 before a phrase to bypass commands and replacements, such as
 `literal new paragraph`.
 
@@ -250,6 +301,12 @@ example `cube control` → `kubectl`. Custom voice macros also require a complet
 utterance and override built-in commands. Settings accepts one rule per line as
 `spoken => output`; use `\n`, `\r`, `\s`, `\t`, `\uXXXX`, and `\\` for
 newlines, carriage returns, spaces, tabs, other characters, and backslashes. Use `\s` when leading or trailing spaces must be preserved.
+An output may end with key presses: `{return}` (or `{enter}`) and `{tab}`, for
+example `send it => Thanks!{return}` or `submit => {return}`. The keys are
+pressed after the text is pasted, and only at the end of an output, so a
+Return can never land between two pastes. A dictation that pressed keys cannot
+be undone. In Keystroke paste mode, line breaks and tabs are sent as real
+Return and Tab keys.
 Rules and macro output are stored locally as plaintext in the existing config
 file. Each list accepts up to 100 rules, with spoken phrases capped at 128
 canonical normalized characters to keep matching latency predictable. Spoken
