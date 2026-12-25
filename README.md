@@ -65,8 +65,7 @@ open an input device.
 git clone https://github.com/jaswanth1524/vox-terminal.git
 cd vox-terminal
 make setup
-make verify
-make install
+make verify install
 ```
 
 If setup reports an audio-backend error, run `brew install portaudio` and retry.
